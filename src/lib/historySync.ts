@@ -60,3 +60,25 @@ export async function recentPage(client: HarnessClient, address: Address, throug
   const page = await client.request<Page>('session/page', { address, throughSeq, beforeSeq, maxMessages });
   return { full: eventsOf(page), hasMore: !!page.hasMore };
 }
+
+/**
+ * Events missing between what the phone already had (newest seq `knownMax`) and a live snapshot that
+ * starts at `beforeSeq` — e.g. messages sent from the web UI while this chat was closed. Pages backwards
+ * from the snapshot until a page reaches `knownMax` (overlap) or history ends. `reached` is false when the
+ * hole is larger than `maxPages` pages: the caller should then drop its stale copy instead of showing a gap.
+ */
+export async function fillGap(client: HarnessClient, address: Address, throughSeq: number, beforeSeq: number, knownMax: number, maxPages = 8, pageMessages = 40): Promise<{ events: WireEvent[]; reached: boolean; hasMore: boolean }> {
+  const out: WireEvent[] = []; let before = beforeSeq; let hasMore = true;
+  for (let i = 0; i < maxPages; i++) {
+    const page = await recentPage(client, address, throughSeq, before, pageMessages);
+    if (!page) break;
+    hasMore = page.hasMore;
+    out.push(...page.full.filter(e => e.seq > knownMax && e.seq < beforeSeq));
+    const lowest = page.full.reduce((m, e) => Math.min(m, e.seq), Infinity);
+    if (lowest <= knownMax + 1 || !page.hasMore || !page.full.length) return { events: dedupe(out), reached: true, hasMore };
+    before = lowest;
+  }
+  return { events: dedupe(out), reached: false, hasMore };
+}
+const dedupe = (events: WireEvent[]) => [...new Map(events.map(e => [e.seq, e])).values()].sort((a, b) => a.seq - b.seq);
+

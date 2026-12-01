@@ -34,3 +34,35 @@ describe('shell folder listing', () => {
     expect(execFileSync('sh', ['-c', `printf %s ${shq("a'b $HOME `x`")}`], { encoding: 'utf8' })).toBe("a'b $HOME `x`");
   });
 });
+
+describe('copying an uploaded file into a workspace folder (real sh)', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { COPY_IN } = await import('./shellBrowse');
+  const setup = () => {
+    const base = mkdtempSync(join(tmpdir(), 'copyin-'));
+    const home = join(base, 'dshhome'); const rel = 'attachments/v1/files/ab/abc/report.txt';
+    mkdirSync(join(home, 'attachments/v1/files/ab/abc'), { recursive: true }); writeFileSync(join(home, rel), 'payload');
+    const dest = join(base, 'ws'); mkdirSync(dest);
+    return { home, rel, dest };
+  };
+  const run = (home: string, rel: string, dest: string, name: string) => {
+    try { return { out: execFileSync('sh', ['-c', COPY_IN, 'sh', rel, dest, name], { env: { PATH: process.env.PATH, HOME: '/nonexistent', DSH_HOME: home } }).toString().trim(), code: 0 }; }
+    catch (e: any) { return { out: String(e.stdout ?? ''), code: e.status as number }; }
+  };
+  it('copies, never overwrites, and keeps odd names intact', () => {
+    const { home, rel, dest } = setup();
+    expect(run(home, rel, dest, 'report.txt').out).toBe('report.txt');
+    expect(run(home, rel, dest, 'report.txt').out).toBe('report (1).txt');
+    expect(run(home, rel, dest, `it's "x" $(id).txt`).out).toBe(`it's "x" $(id).txt`);
+    expect(readdirSync(dest).sort()).toEqual([`it's "x" $(id).txt`, 'report (1).txt', 'report.txt']);
+    expect(readFileSync(join(dest, 'report (1).txt'), 'utf8')).toBe('payload');
+  });
+  it('reports a missing upload and an unwritable folder', () => {
+    const { home, rel, dest } = setup();
+    expect(run(home, 'attachments/v1/files/zz/none/x', dest, 'x').code).toBe(4);
+    expect(run(home, rel, join(dest, 'missing'), 'x').code).toBe(5);
+  });
+});

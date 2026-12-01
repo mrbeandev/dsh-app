@@ -81,7 +81,7 @@ function TerminalView({ sessionId, id, onState }: { sessionId: string; id: strin
   const toggleExpanded = () => setExpanded(e => { void SecureStore.setItemAsync(EXPANDED_KEY, e ? '0' : '1').catch(() => {}); return !e; });
 
   const [ready, setReady] = useState(false);
-  const pending = useRef<string[]>([]); const snapshot = useRef<string | null>(null); const readyRef = useRef(false);
+  const pending = useRef<string[]>([]); const snapshot = useRef<string | null>(null); const readyRef = useRef(false); const lastSize = useRef<[number, number] | null>(null);
   const onStateRef = useRef(onState);
   useEffect(() => { onStateRef.current = onState; }, [onState]);
   useEffect(() => { void SecureStore.getItemAsync(FONT_KEY).then(v => { const n = Number(v); if (n >= 8 && n <= 24) { setFontSize(n); term.current?.setFontSize(n); } }).catch(() => {}); }, []);
@@ -91,7 +91,8 @@ function TerminalView({ sessionId, id, onState }: { sessionId: string; id: strin
     // Output is buffered until xterm reports ready, then flushed in order.
     const out = (fn: (t: XTermHandle) => void, raw: () => void) => { if (term.current && readyRef.current) fn(term.current); else raw(); };
     const c = openTerminal(client, sessionId, id, f => {
-      if (f.type === 'snapshot') { setState(f.info?.state ?? 'running'); out(t => t.reset(f.screen ?? ''), () => { snapshot.current = f.screen ?? ''; pending.current = []; }); }
+      // A (re)attach starts input numbering over; send the current size again on the fresh stream.
+      if (f.type === 'snapshot') { const size = lastSize.current; if (size) setTimeout(() => conn.current?.resize(size[0], size[1]), 0); setState(f.info?.state ?? 'running'); out(t => t.reset(f.screen ?? ''), () => { snapshot.current = f.screen ?? ''; pending.current = []; }); }
       else if (f.type === 'output') out(t => t.write(f.data ?? ''), () => pending.current.push(f.data ?? ''));
       else if (f.type === 'state') { setState(f.info?.state); onStateRef.current(f.info); }
       else if (f.type === 'stream-error') setError(f.error?.message ?? 'Terminal stream ended.');
@@ -129,7 +130,7 @@ function TerminalView({ sessionId, id, onState }: { sessionId: string; id: strin
     if (anyMod(mods)) setMods(NO_MODS);
   };
   const resizeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const onResize = (cols: number, rows: number) => { clearTimeout(resizeTimer.current); resizeTimer.current = setTimeout(() => { conn.current?.resize(cols, rows); }, 120); };
+  const onResize = (cols: number, rows: number) => { clearTimeout(resizeTimer.current); resizeTimer.current = setTimeout(() => { lastSize.current = [cols, rows]; conn.current?.resize(cols, rows); }, 120); };
   const zoom = (d: number) => setFontSize(f => { const n = Math.max(8, Math.min(24, f + d)); term.current?.setFontSize(n); void SecureStore.setItemAsync(FONT_KEY, String(n)).catch(() => {}); return n; });
 
   return <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>

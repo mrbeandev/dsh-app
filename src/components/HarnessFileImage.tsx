@@ -39,6 +39,7 @@ export function HarnessFileImage({ path, alt }: { path: string; alt?: string }) 
       if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
       const target = new File(dir, cacheName(key));
       if (target.exists && (target.size ?? 0) > 0) return target.uri;
+      await client.ensureTransferAuth();
       const file = await File.downloadFileAsync(url, target, { headers: client.transferHeaders, idempotent: true });
       return file.uri;
     })().then(done, fail);

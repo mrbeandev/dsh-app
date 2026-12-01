@@ -26,6 +26,7 @@ export function openTerminal(client: Client, agentId: string, id: string, receiv
   let current: TerminalConnection | null = null;
   const start = () => { current = legacy ? openLegacy(client, agentId, id, receive) : openAttach(client, agentId, id, f => {
     if (isMissingEndpoint(f)) { legacy = true; current?.close(); start(); return; }
+    if (f.type === 'stream-error' && /sequence has a gap/i.test(String(f.error?.message ?? ''))) { current?.close(); start(); return; }
     receive(f);
   }); };
   start();
@@ -33,16 +34,24 @@ export function openTerminal(client: Client, agentId: string, id: string, receiv
 }
 
 function openAttach(client: Client, agentId: string, id: string, receive: (f: Frame) => void): TerminalConnection {
-  let sequence = 0;
+  // The Host numbers this stream's input 1, 2, 3… and drops the stream on any skipped number
+  // ("Terminal input sequence has a gap"). So: a number is only used once an item is actually sent,
+  // and nothing is sent between a (re)open and its fresh snapshot, when numbering restarts.
+  let sequence = 0; let ready = false;
   const stream = client.duplex('terminal/attach', { agentId, id }, f => {
-    // A fresh snapshot means the stream (re)started on the Host: numbering restarts with it.
-    if (f.type === 'snapshot') sequence = 0;
+    if (f.type === 'stream-reopened') { ready = false; return; }
+    if (f.type === 'snapshot') { sequence = 0; ready = true; }
     if (f.type === 'ack' && f.refusal) receive({ type: 'stream-error', error: { code: 'terminal/control-unavailable', message: f.refusal === 'read-only' ? 'This terminal is being typed into from another device. Input is read-only here.' : 'The terminal is not running.' } } as Frame);
     else receive(f);
   });
+  const send = (item: Record<string, unknown>) => {
+    if (!ready) return false;
+    if (!stream.send({ ...item, sequence: sequence + 1 })) { ready = false; return false; }
+    sequence++; return true;
+  };
   return {
-    write: async data => { if (!stream.send({ type: 'write', sequence: ++sequence, data })) throw new Error('Not connected — reconnecting to the terminal.'); },
-    resize: (cols, rows) => { stream.send({ type: 'resize', sequence: ++sequence, cols, rows }); },
+    write: async data => { if (!send({ type: 'write', data })) throw new Error('Not connected — reconnecting to the terminal.'); },
+    resize: (cols, rows) => { send({ type: 'resize', cols, rows }); },
     close: () => stream.close(),
   };
 }

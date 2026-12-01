@@ -3,6 +3,7 @@ import { AccessibilityInfo, Animated, Easing, Platform, Pressable, StyleSheet, T
 import { ChatScrollContext } from './chatScroll';
 import { StepDetailContext } from './stepDetail';
 import { AttachmentImage } from './AttachmentImage';
+import { WorkflowCard } from './WorkflowCard';
 import { Dots } from './Loader';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useApp } from '../state/app';
@@ -148,6 +149,10 @@ export const ChatRow = memo(function ChatRow({ row, onUserAction, onReplyAction,
         {t.args ? <Mono label={t.name} text={prettyArgs(t.args)} /> : null}
         {t.result !== undefined ? <><View style={{ height: StyleSheet.hairlineWidth, backgroundColor: colors.border }} /><Mono label={t.isError ? 'Error' : 'Result'} text={t.errorReason ? `${t.errorReason}\n\n${t.result}` : t.result || '(no output)'} color={t.isError ? colors.danger : undefined} /></> : null}
       </>;
+      // Workflow runs get their own card (agents, phases, progress); the script and result stay one tap away.
+      if (row.workflow) return <WorkflowCard run={row.workflow} pending={row.pending}>
+        {row.lite ? <View style={{ padding: 6 }}><ProcessRow icon="code-slash-outline" title="Load script and result" load={async () => { const r = fullRow(await loadRange(seq, row.resultSeq ?? seq), row.id); return r?.kind === 'tool' ? toolBody(r) : null; }} /></View> : toolBody(row)}
+      </WorkflowCard>;
       if (row.lite) return <ProcessRow load={async () => { const r = fullRow(await loadRange(seq, row.resultSeq ?? seq), row.id); return r?.kind === 'tool' ? toolBody(r) : null; }} icon={row.isError ? 'alert-circle-outline' : /^Ran/.test(verb) ? 'terminal-outline' : /Read|Wrote|Edited/.test(verb) ? 'document-text-outline' : /Search|Listed/.test(verb) ? 'search-outline' : /web|Fetched/.test(verb) ? 'globe-outline' : 'construct-outline'} tone={row.isError ? 'error' : undefined} busy={row.pending} title={title} />;
       return <ProcessRow icon={row.isError ? 'alert-circle-outline' : /^Ran/.test(verb) ? 'terminal-outline' : /Read|Wrote|Edited/.test(verb) ? 'document-text-outline' : /Search|Listed/.test(verb) ? 'search-outline' : /web|Fetched/.test(verb) ? 'globe-outline' : 'construct-outline'} tone={row.isError ? 'error' : undefined} busy={row.pending} title={title}>{toolBody(row)}</ProcessRow>;
     }

@@ -21,7 +21,7 @@ export function isTransportError(e: unknown) {
 export class HarnessClient {
   connection: Connection;
   private socket: WebSocket | null = null;
-  private streams = new Map<string, { endpoint: string; args: Record<string, unknown>; receive: (frame: Frame) => void }>();
+  private streams = new Map<string, { endpoint: string; args: Record<string, unknown>; receive: (frame: Frame) => void; duplex?: boolean }>();
   private cookie = '';
   private nextStream = 0;
   private retry: ReturnType<typeof setTimeout> | undefined;
@@ -50,9 +50,7 @@ export class HarnessClient {
     // Capture the token exchange's redirect cookie before native fetch follows it and hides Set-Cookie.
     // React Native's fetch ignores redirect:'manual' on Android and silently downloads the whole Web UI
     // page; expo/fetch honours it, so the 303's Set-Cookie is readable and nothing else is fetched.
-    const exchange = Platform.OS === 'web' ? null : await expoFetch(url.toString(), { credentials: 'include', redirect: 'manual', signal: AbortSignal.timeout(12000) }).catch(() => null);
-    const minted = exchange?.headers.get('set-cookie');
-    if (minted) this.cookie = minted.split(';')[0];
+    const exchange = Platform.OS === 'web' ? null : await this.exchangeToken(12000);
     // The Harness answers a valid token with 303 + Set-Cookie. That already authenticates us, so skip
     // following the redirect (it downloads the whole Web UI page: ~1 s extra on a mobile tunnel).
     // Fall back to the follow request only if the exchange itself failed (older Harness / network error).
@@ -72,6 +70,25 @@ export class HarnessClient {
     const list = this.call('session/list', { _request: {} });
     list.catch(() => {}); // observed by the first refresh; avoid an unhandled-rejection warning meanwhile
     this.initialList = list;
+  }
+  /** Token → login cookie exchange without following the redirect; keeps the cookie when the Harness sends one. */
+  private async exchangeToken(timeoutMs: number) {
+    const url = new URL(endpoint(this.connection.url, '/'));
+    url.searchParams.set('token', this.connection.token);
+    const exchange = await expoFetch(url.toString(), { credentials: 'include', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);
+    const minted = exchange?.headers.get('set-cookie');
+    if (minted) this.cookie = minted.split(';')[0];
+    return exchange;
+  }
+  /**
+   * Native file transfers (uploads/downloads) don't share Android's cookie store with fetch, so they need
+   * the cookie itself. If connect-time capture missed it (slow tunnel fallback hides Set-Cookie), or a
+   * transfer was refused (`force`), mint a fresh one from the saved token.
+   */
+  async ensureTransferAuth(force = false) {
+    if (Platform.OS === 'web' || (this.cookie && !force)) return;
+    await this.exchangeToken(20000);
+    diagnostic('auth.transfer-cookie', { status: this.cookie ? 'ok' : 'missing' });
   }
   /** session/list request started by authenticate(); consumed once by the first refresh. */
   initialList: Promise<any> | null = null;
@@ -169,7 +186,12 @@ export class HarnessClient {
     this.socket!.onopen = () => {
       this.attempts = 0; this.openedAt = Date.now();
       diagnostic('socket.state', { status: 'open', count: this.streams.size });
-      for (const [streamId, stream] of this.streams) this.open(streamId, stream.endpoint, stream.args);
+      for (const [streamId, stream] of this.streams) {
+        // Two-way streams restart on the Host when re-opened (e.g. terminal input numbering starts over at 1);
+        // tell the owner first so nothing is sent with the old numbering before the new snapshot.
+        if (stream.duplex) stream.receive({ type: 'stream-reopened' });
+        this.open(streamId, stream.endpoint, stream.args);
+      }
     };
     this.socket!.onmessage = (message) => {
       try {
@@ -208,7 +230,7 @@ export class HarnessClient {
    */
   duplex(endpoint: string, args: Record<string, unknown>, receive: (frame: Frame) => void) {
     const streamId = String(++this.nextStream);
-    this.streams.set(streamId, { endpoint, args, receive });
+    this.streams.set(streamId, { endpoint, args, receive, duplex: true });
     this.open(streamId, endpoint, args);
     return {
       send: (value: unknown) => {

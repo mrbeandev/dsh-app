@@ -80,7 +80,7 @@ export function imagesOf(content: unknown): ImageRef[] {
 export type TranscriptRow =
   | { id: string; kind: 'user'; text: string; source?: string; images?: ImageRef[] }
   | { id: string; kind: 'assistant'; text: string; reasoning?: string; interrupted?: boolean; lite?: boolean }
-  | { id: string; kind: 'tool'; callId: string; name: string; args: string; result?: string; isError?: boolean; errorReason?: string; pending: boolean; approval?: 'asked' | 'allowed' | 'denied' | 'cancelled'; lite?: boolean; resultSeq?: number; images?: ImageRef[] }
+  | { id: string; kind: 'tool'; callId: string; name: string; args: string; workflow?: WorkflowRun; result?: string; isError?: boolean; errorReason?: string; pending: boolean; approval?: 'asked' | 'allowed' | 'denied' | 'cancelled'; lite?: boolean; resultSeq?: number; images?: ImageRef[] }
   | { id: string; kind: 'context'; label: string; summary?: string; text: string; icon: ContextIcon; lite?: boolean }
   | { id: string; kind: 'compaction'; state: 'running' | 'done' | 'failed'; summary?: string; tokens?: number; error?: string }
   | { id: string; kind: 'system'; text: string; lite?: boolean; bytes?: number }
@@ -89,6 +89,9 @@ export type TranscriptRow =
   | { id: string; kind: 'event'; label: string; text: string }
   /** A finished turn's process (tools, reasoning, interim replies) folded into one 'Completed in …' marker. */
   | { id: string; kind: 'turn'; durationMs: number; steps: number; tools: number; rows: TranscriptRow[]; outcome: 'completed' | 'interrupted' | 'failed' };
+/** A `workflow` tool run, built from its tool-workflow/* lifecycle events. */
+export type WorkflowMember = { seq: number; label: string; phase?: string; childId: string; state: 'running' | 'completed' | 'failed' | 'cancelled' };
+export type WorkflowRun = { runId: string; name: string; members: WorkflowMember[]; stop?: 'completed' | 'cancelled' | 'error' };
 export type ContextIcon = 'time' | 'goal' | 'skill' | 'plan' | 'schedule' | 'hook' | 'tools' | 'answer' | 'subagent' | 'webhook' | 'info';
 
 /** Event types that carry no user-visible content (the web chat hides them too). */
@@ -99,7 +102,7 @@ const HIDDEN = new Set(['turn/start', 'step/start', 'step/end', 'request/header'
   'session-log-deepseek/delivery-accepted', 'feedback/message-delete', 'feedback/message-put', 'feedback/record',
   'hook/invoked', 'hook/result', 'image/offload', 'agent-preset/selected', 'subagent/catalog', 'subagent/descriptor',
   'subagent/model-selection-policy', 'team/member', 'team/mode', 'team/message/queued', 'team/message/delivered', 'team/task',
-  'tool-workflow/agent-start', 'tool-workflow/agent-end', 'tool-workflow/run-start', 'tool-workflow/run-end', 'workspace/changes']);
+  'workspace/changes']);
 
 /** How each user/message `source.kind` is presented. Unknown non-user kinds fall back to a generic context row. */
 const CONTEXT_SOURCES: Record<string, { label: string; icon: ContextIcon; hidden?: boolean }> = {
@@ -149,16 +152,44 @@ function failureText(reason: any): string | null {
  * Fold the event log into chat rows. Tool calls are paired with their results by callId,
  * compaction start/summary/end collapse into one row, and bookkeeping events disappear.
  */
+/**
+ * tool-workflow/* events carry no callId; a run belongs to the workflow tool call that is still
+ * pending when its run-start arrives (the Harness runs one workflow per call, inside that call).
+ */
+function applyWorkflowEvent(runs: Map<string, WorkflowRun>, tools: Map<string, Extract<TranscriptRow, { kind: 'tool' }>>, event: WireEvent) {
+  const d = (event.data ?? {}) as Record<string, any>;
+  const runId = String(d.runId ?? '');
+  if (event.type === 'tool-workflow/run-start') {
+    const run: WorkflowRun = { runId, name: String(d.name ?? 'workflow'), members: [] };
+    runs.set(runId, run);
+    const row = [...tools.values()].reverse().find(r => r.pending && r.name.replace(/^.*__/, '') === 'workflow' && !r.workflow);
+    if (row) row.workflow = run;
+    return;
+  }
+  const run = runs.get(runId); if (!run) return;
+  if (event.type === 'tool-workflow/agent-start') {
+    if (!run.members.some(m => m.seq === d.seq)) run.members.push({ seq: Number(d.seq), label: String(d.label ?? `agent ${d.seq}`), phase: d.phase ? String(d.phase) : undefined, childId: String(d.childId ?? ''), state: 'running' });
+  } else if (event.type === 'tool-workflow/agent-end') {
+    const m = run.members.find(x => x.seq === d.seq);
+    if (m) m.state = d.outcome === 'failed' ? 'failed' : d.outcome === 'cancelled' ? 'cancelled' : 'completed';
+  } else if (event.type === 'tool-workflow/run-end') {
+    run.stop = d.stopReason === 'cancelled' ? 'cancelled' : d.stopReason === 'error' ? 'error' : 'completed';
+    for (const m of run.members) if (m.state === 'running') m.state = run.stop === 'completed' ? 'completed' : 'cancelled';
+  }
+}
+
 export function buildTranscript(events: readonly WireEvent[]): TranscriptRow[] {
   const rows: TranscriptRow[] = [];
   const tools = new Map<string, Extract<TranscriptRow, { kind: 'tool' }>>();
   const compactions = new Map<string, Extract<TranscriptRow, { kind: 'compaction' }>>();
   const approvals = new Map<string, Extract<TranscriptRow, { kind: 'tool' }>>();
+  const workflows = new Map<string, WorkflowRun>();
   let lastSystem = '';
   for (const event of events) {
     const d = event.data ?? {};
     const id = String(event.seq);
     if (HIDDEN.has(event.type)) continue;
+    if (event.type.startsWith('tool-workflow/')) { applyWorkflowEvent(workflows, tools, event); continue; }
     switch (event.type) {
       case 'user/message':
       case 'message/user': {

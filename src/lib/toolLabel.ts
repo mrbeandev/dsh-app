@@ -58,6 +58,9 @@ export function toolSummary(name: string, argsRaw: string): string {
   try { args = JSON.parse(argsRaw || '{}'); } catch { return firstLine(argsRaw ?? ''); }
   if (typeof args !== 'object' || args === null) return firstLine(String(argsRaw ?? ''));
   const a = args as Record<string, unknown>;
+  // workflow: { meta: { name, description }, args, script } — show the name, never the script.
+  const meta = a.meta as { name?: unknown; description?: unknown } | undefined;
+  if (meta && typeof meta === 'object' && typeof meta.name === 'string' && meta.name) return firstLine(typeof meta.description === 'string' && meta.description ? `${meta.name} — ${meta.description}` : meta.name);
   if (variant === 'search' && Array.isArray(a.queries)) {
     const qs = a.queries.filter((q): q is string => typeof q === 'string' && q !== '');
     if (qs.length) return qs.map(firstLine).join(', ');

@@ -44,7 +44,7 @@ import { listDirectory } from '../../lib/workspaceFiles';
 import { expandStream, streamText } from '../../lib/stream';
 import { liteEvent, sameRecords } from '../../lib/lite';
 import { coverage, eventsBetween, putEvents } from '../../lib/eventStore';
-import { backfill, markInteraction, recentPage, turnEvents } from '../../lib/historySync';
+import { backfill, fillGap, markInteraction, recentPage, turnEvents } from '../../lib/historySync';
 import { StepDetailContext } from '../../components/stepDetail';
 import { rememberSession } from '../../lib/recentSession';
 import { useImports } from '../../lib/useImports';
@@ -173,15 +173,37 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
         // reconnect used to drop it, leaving the top of the chat unreachable) and only extend backwards.
         const fresh = full.map(liteEvent);
         const oldestFresh = fresh[0]?.seq ?? Infinity;
-        const kept = history.current.records.filter(e => e.seq < oldestFresh);
+        let kept = history.current.records.filter(e => e.seq < oldestFresh);
+        // Kept history must join the snapshot with no hole. Events numbers are contiguous, so a hole means
+        // messages arrived while this chat was closed (e.g. sent from the web UI): fetch them below, and until
+        // then show only the snapshot rather than an old copy that silently skips them.
+        const keptMax = kept.length ? kept[kept.length - 1].seq : -1;
+        const hole = kept.length > 0 && oldestFresh !== Infinity && keptMax + 1 < oldestFresh;
+        const heldBack = hole ? kept : []; const heldMore = history.current.hasMore;
+        if (hole) kept = [];
         const lite = kept.length ? [...kept, ...fresh] : fresh;
-        const more = kept.length ? history.current.hasMore : !!frame.hasMore;
+        const more = kept.length ? history.current.hasMore : !!frame.hasMore || hole;
         history.current = { records: lite, cursor: frame.cursor, hasMore: more, savedAt: Date.now() }; save();
         // Usually identical to the cached copy already on screen: keep the same array so the list doesn't re-render.
         setRecords(prev => sameRecords(prev, lite) ? prev : lite); setCursor(frame.cursor); setHasMore(more);
         // Keep the phone's copy of this chat complete: page older history in quietly.
         sync.abort(); sync = new AbortController();
-        if (frame.hasMore) {
+        if (hole) {
+          const signal = sync.signal;
+          diagnostic('chat.open', { phase: 'gap', count: oldestFresh - keptMax - 1 });
+          void fillGap(client, address, frame.cursor, oldestFresh, keptMax).then(gap => {
+            if (signal.aborted) return;
+            void putEvents(harnessUrl, id, gap.events, {}, epoch).catch(() => {});
+            const current = history.current.records;
+            // Re-join the old copy only when the hole is fully filled; otherwise keep the fetched part and let
+            // "load earlier" page the rest from the Harness.
+            const base = gap.reached ? heldBack : [];
+            const merged = [...new Map([...base, ...gap.events.map(liteEvent), ...current].map(e => [e.seq, e])).values()].sort((a, b) => a.seq - b.seq);
+            const more = gap.reached ? (heldBack.length ? heldMore : gap.hasMore) : true;
+            history.current = { ...history.current, records: merged, hasMore: more }; save();
+            setRecords(merged); setHasMore(more);
+          }).catch(() => {}).then(() => backfill(client, harnessUrl, id, address, frame.cursor, signal)).catch(() => {});
+        } else if (frame.hasMore) {
           const signal = sync.signal;
           void recentPage(client, address, frame.cursor, lite[0]?.seq, 24 - LIVE_SNAPSHOT_MESSAGES).then(page => {
             if (signal.aborted || !page) return;

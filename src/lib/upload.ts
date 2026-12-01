@@ -51,17 +51,26 @@ export async function prepareImport(client: HarnessClient, sessionId: string, as
     if (!response.ok) throw new Error(`Upload failed (HTTP ${response.status}).`);
     const receiptId = parseUploadReceipt(await response.text()); progress(1); return { type: 'file', receiptId };
   }
-  const task = new UploadTask(new File(asset.uri), url.toString(), {
-    httpMethod: 'POST', uploadType: UploadType.BINARY_CONTENT, signal,
-    headers: { 'Content-Type': 'application/octet-stream', ...client.transferHeaders },
-    onProgress: p => progress(p.totalBytes > 0 ? Math.min(0.99, p.bytesSent / p.totalBytes) : 0),
-  });
-  try {
-    const started = Date.now(); const result = await task.uploadAsync();
-    diagnostic('import.response', { status: result.status, durationMs: Date.now() - started });
-    if (result.status !== 200) throw new Error(`Upload failed (HTTP ${result.status}). Reconnect if your token expired.`);
-    const receiptId = parseUploadReceipt(result.body); progress(1); return { type: 'file', receiptId };
-  } finally { task.release(); }
+  // Native uploads carry the login cookie themselves; get one if connect-time capture missed it, and
+  // on a 401 mint a fresh one and try once more (the file is sent again from the start).
+  await client.ensureTransferAuth();
+  const attempt = async () => {
+    const task = new UploadTask(new File(asset.uri), url.toString(), {
+      httpMethod: 'POST', uploadType: UploadType.BINARY_CONTENT, signal,
+      headers: { 'Content-Type': 'application/octet-stream', ...client.transferHeaders },
+      onProgress: p => progress(p.totalBytes > 0 ? Math.min(0.99, p.bytesSent / p.totalBytes) : 0),
+    });
+    try {
+      const started = Date.now(); const result = await task.uploadAsync();
+      diagnostic('import.response', { status: result.status, durationMs: Date.now() - started });
+      return result;
+    } finally { task.release(); }
+  };
+  let result = await attempt();
+  if (result.status === 401 && !signal.aborted) { await client.ensureTransferAuth(true); progress(0); result = await attempt(); }
+  if (result.status === 401) throw new Error('Upload refused (HTTP 401): the Harness didn’t accept this device’s login. Reconnect from the connection menu.');
+  if (result.status !== 200) throw new Error(`Upload failed (HTTP ${result.status}).`);
+  const receiptId = parseUploadReceipt(result.body); progress(1); return { type: 'file', receiptId };
 }
 
 /** Photos above this are re-encoded smaller before sending. */
@@ -79,3 +88,38 @@ async function shrinkImage(uri: string): Promise<{ uri: string; size: number }> 
   const saved = await ref.saveAsync({ format: SaveFormat.JPEG, compress: 0.82 });
   return { uri: saved.uri, size: new File(saved.uri).size ?? Infinity };
 }
+
+/** Where the Harness keeps an uploaded file, relative to its DSH home (attachments/v1/files/<aa>/<sha256>/<name>). */
+export function storedFilePath(file: { attachmentId: string; name: string }) {
+  const sha = /^sha256:([0-9a-f]{64})$/.exec(file.attachmentId)?.[1];
+  if (!sha || !file.name || /[/\0]/.test(file.name)) throw new Error('Unexpected upload record from the Harness.');
+  return `attachments/v1/files/${sha.slice(0, 2)}/${sha}/${file.name}`;
+}
+
+/**
+ * Upload a local file's raw bytes to the Harness (its own upload endpoint, no prompt involved) and return
+ * the stored record. Same login handling as prompt attachments: mint the cookie if missing, one retry on 401.
+ */
+export async function uploadRaw(client: HarnessClient, sessionId: string, uri: string, name: string, signal: AbortSignal, progress: (sent: number, total: number) => void) {
+  const url = new URL(endpoint(client.connection.url, '/api/session/uploadFileBinary'));
+  url.searchParams.set('sessionId', sessionId); url.searchParams.set('name', name);
+  await client.ensureTransferAuth();
+  const attempt = async () => {
+    const task = new UploadTask(new File(uri), url.toString(), {
+      httpMethod: 'POST', uploadType: UploadType.BINARY_CONTENT, signal,
+      headers: { 'Content-Type': 'application/octet-stream', ...client.transferHeaders },
+      onProgress: p => progress(p.bytesSent, p.totalBytes),
+    });
+    try { return await task.uploadAsync(); } finally { task.release(); }
+  };
+  let result = await attempt();
+  if (result.status === 401 && !signal.aborted) { await client.ensureTransferAuth(true); result = await attempt(); }
+  if (result.status === 401) throw new Error('Upload refused (HTTP 401): the Harness didn’t accept this device’s login. Reconnect from the connection menu.');
+  if (result.status !== 200) throw new Error(`Upload failed (HTTP ${result.status}).`);
+  let body; try { body = JSON.parse(result.body); } catch { throw new Error('Unexpected upload response from Harness.'); }
+  if (!body?.ok) throw new Error(body?.error?.message ?? 'Upload failed.');
+  const file = body.value?.file as { attachmentId: string; name: string; bytes: number } | undefined;
+  if (!file?.attachmentId) throw new Error('The Harness did not return the stored file. It may be too old for uploads into folders.');
+  return file;
+}
+

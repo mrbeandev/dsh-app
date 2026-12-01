@@ -63,3 +63,25 @@ describe('loading a folded row (thought / tool) on demand', () => {
     expect(out.map(e => e.seq)).toEqual([80]);
   });
 });
+
+describe('filling messages sent elsewhere while the chat was closed', async () => {
+  const { fillGap } = await import('./historySync');
+  const ev = (seq: number) => ({ seq, type: 'user/message', time: 0, data: {} });
+  // Harness with events 1..200; a page returns up to 40 events before `beforeSeq`.
+  const harness = () => vi.fn(async (_m: string, a: { beforeSeq: number }) => {
+    const all = Array.from({ length: 200 }, (_, i) => ev(i + 1)).filter(e => e.seq < a.beforeSeq).slice(-40);
+    return { records: all.map(event => ({ type: 'event', event })), hasMore: (all[0]?.seq ?? 1) > 1 };
+  });
+  it('fetches exactly the missing events between the cached copy and the snapshot', async () => {
+    const request = harness();
+    const r = await fillGap({ request } as never, {} as never, 200, 190, 100);
+    expect(r.reached).toBe(true);
+    expect(r.events.map(e => e.seq)).toEqual(Array.from({ length: 89 }, (_, i) => 101 + i));
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+  it('gives up after a bounded number of pages when the hole is huge', async () => {
+    const r = await fillGap({ request: harness() } as never, {} as never, 200, 190, 5, 2);
+    expect(r.reached).toBe(false);
+    expect(r.events.length).toBe(80);
+  });
+});

@@ -60,6 +60,25 @@ export function parseListing(body: string, home: string): ShellListing {
   return { path, home, entries };
 }
 
+/**
+ * POSIX sh: $1 stored path (relative to the DSH home), $2 destination folder, $3 file name.
+ * Exit 4 = stored file not found, 5 = folder not writable; prints the final name on success.
+ */
+export const COPY_IN = [
+  // The terminal's shell doesn't inherit DSH_HOME; on Linux find it on the nearest ancestor process (the Harness).
+  'ph=""; p=$PPID; n=0; while [ -z "$ph" ] && [ "$n" -lt 8 ] && [ "${p:-0}" -gt 1 ] && [ -r "/proc/$p/environ" ]; do ph=$(tr "\\000" "\\n" < "/proc/$p/environ" | sed -n "s/^DSH_HOME=//p" | head -n 1); p=$(sed "s/.*) //" "/proc/$p/stat" | cut -d" " -f2); n=$((n+1)); done',
+  'src=""; for h in "${DSH_HOME:-}" "$ph" "$HOME/.dsh"; do [ -n "$h" ] && [ -f "$h/$1" ] && { src="$h/$1"; break; }; done',
+  '[ -n "$src" ] || exit 4',
+  '[ -d "$2" ] && [ -w "$2" ] || exit 5',
+  'base="$3"; stem="$base"; ext=""',
+  'case "$base" in ?*.*) stem="${base%.*}"; ext=".${base##*.}";; esac',
+  'dest="$2/$base"; i=1',
+  'while [ -e "$dest" ]; do dest="$2/$stem ($i)$ext"; i=$((i+1)); done',
+  '( set -C; cat -- "$src" > "$dest" ) 2>&1 || exit 6',
+  'cmp -s -- "$src" "$dest" || { rm -f -- "$dest"; echo "Copy was incomplete."; exit 7; }',
+  'printf "%s\\n" "${dest##*/}"',
+].join('; ');
+
 export class ShellBrowser {
   private id = `dsh-picker-${randomUUID().slice(0, 8)}`;
   private out = '';
@@ -128,6 +147,21 @@ export class ShellBrowser {
     const r = await this.run(tag => `printf '%s_B\\n' ${tag}; sh -c 'mkdir -- "$1" 2>&1' sh ${shq(target)}; printf '%s_E:%s\\n' ${tag} $?`);
     if (r.code !== 0) throw new Error(r.body.trim() || `Couldn’t create ${name}.`);
     return target;
+  }
+
+  /**
+   * Copy a file the Harness already stored (via its upload endpoint) into a workspace folder.
+   * `stored` is the attachment-store path relative to the DSH home, tried under $DSH_HOME and ~/.dsh.
+   * An existing name is never overwritten: "name (1).ext", "name (2).ext"… The copy is compared byte
+   * for byte with the stored file before reporting success. Returns the final file name.
+   */
+  async copyIn(stored: string, folder: string, name: string) {
+    if (!name || /[/\0]/.test(name) || name === '.' || name === '..') throw new Error('Invalid file name.');
+    const r = await this.run(tag => `printf '%s_B\\n' ${tag}; sh -c ${shq(COPY_IN)} sh ${shq(stored)} ${shq(folder)} ${shq(name)}; printf '%s_E:%s\\n' ${tag} $?`, 120000);
+    if (r.code === 4) throw new Error('The Harness saved the upload, but the app couldn’t find where it keeps uploads (custom DSH_HOME).');
+    if (r.code === 5) throw new Error(`Can’t write to ${folder} (missing or no permission).`);
+    if (r.code !== 0) throw new Error(r.body.trim().split('\n').pop() || 'Copy failed on the Harness.');
+    return r.body.trim().split('\n').pop() || name;
   }
 
   async close() {

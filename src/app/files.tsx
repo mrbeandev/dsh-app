@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import * as DocumentPicker from 'expo-document-picker';
 import { FlatList, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SkeletonRows } from '../components/Loader';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -6,6 +7,9 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useApp } from '../state/app';
 import { Empty, ErrorNotice, Header, IconButton, Screen, SearchField, T } from '../components/ui';
 import { errorMessage } from '../lib/harness';
+import { storedFilePath, uploadRaw } from '../lib/upload';
+import { ShellBrowser } from '../lib/shellBrowse';
+import { createTransferMeter, formatEta } from '../lib/transferStats';
 import { formatSize, listDirectory, sortEntries, statFile, type FileEntry, type SortDir, type SortKey } from '../lib/workspaceFiles';
 import { useActionMenu } from '../components/ActionMenu';
 import { relativeTime } from '../lib/time';
@@ -29,7 +33,8 @@ export default function Files() {
   // `dir` opens a sub-folder (relative to the workspace) and `focus` highlights an entry in it — used when
   // a file/folder link in an agent reply is tapped.
   const { sessionId, root, dir, focus } = useLocalSearchParams<{ sessionId: string; root?: string; dir?: string; focus?: string }>();
-  const { client, colors } = useApp();
+  const { client, colors, sessions } = useApp();
+  const workspaceRoot = root || sessions.find(x => x.sessionId === sessionId)?.cwd;
   const [path, setPath] = useState(dir ?? ''); const [entries, setEntries] = useState<CachedFileEntry[] | null>(null); const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState(''); const [query, setQuery] = useState(''); const [showHidden, setShowHidden] = useState(false);
   const menu = useActionMenu();
@@ -75,6 +80,40 @@ export default function Files() {
     };
   }, [client, sessionId, path, reload]);
   const go = (p: string) => { setEntries(null); setError(''); setPath(p); };
+  // Upload: the Harness stores the bytes through its own upload endpoint, then one fenced shell command copies
+  // that stored file into this folder (no overwrite: "name (1).ext"), byte-for-byte verified.
+  const [upload, setUpload] = useState<{ name: string; index: number; count: number; sent: number; total: number; detail: string; phase: 'upload' | 'copy' } | null>(null);
+  const uploadAbort = useRef<AbortController | null>(null);
+  const uploadFiles = async () => {
+    if (!client || upload) return;
+    if (!workspaceRoot) { setError('This workspace’s folder isn’t known yet. Open it from a session and try again.'); return; }
+    const picked = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true }).catch(() => null);
+    if (!picked || picked.canceled || !picked.assets?.length) return;
+    const folder = path ? `${workspaceRoot.replace(/\/$/, '')}/${path}` : workspaceRoot;
+    const abort = new AbortController(); uploadAbort.current = abort;
+    const shell = new ShellBrowser(client, sessionId); const saved: string[] = [];
+    setError('');
+    try {
+      for (let i = 0; i < picked.assets.length; i++) {
+        const a = picked.assets[i]; const meter = createTransferMeter();
+        setUpload({ name: a.name, index: i, count: picked.assets.length, sent: 0, total: a.size ?? 0, detail: '', phase: 'upload' });
+        const file = await uploadRaw(client, sessionId, a.uri, a.name, abort.signal, (sent, total) => {
+          const m = meter(sent, total);
+          setUpload(u => u && { ...u, sent, total, detail: m.bytesPerSec ? `${formatSize(Math.round(m.bytesPerSec))}/s · about ${formatEta(m.etaSec ?? 0)} left` : '' });
+        });
+        if (abort.signal.aborted) break;
+        setUpload(u => u && { ...u, phase: 'copy', sent: u.total });
+        if (!saved.length) await shell.open();
+        saved.push(await shell.copyIn(storedFilePath(file), folder, file.name));
+      }
+      if (saved.length) { setHighlight(saved[saved.length - 1]); setReload(r => r + 1); }
+    } catch (e) {
+      if (!abort.signal.aborted) setError(`${saved.length ? `Uploaded ${saved.length}, then: ` : ''}${errorMessage(e)}`);
+    } finally {
+      await shell.close().catch(() => {});
+      setUpload(null); uploadAbort.current = null;
+    }
+  };
 
   const crumbs = path ? path.split('/').filter(Boolean) : [];
   const list = useRef<FlatList>(null);
@@ -92,6 +131,7 @@ export default function Files() {
     <Header title="Files" subtitle={root ? root.split('/').filter(Boolean).pop() : undefined} back>
       <IconButton icon="swap-vertical" size={18} label={`Sort: ${sortLabel}`} onPress={openSort} />
       <IconButton icon={showHidden ? 'eye-outline' : 'eye-off-outline'} size={18} label={showHidden ? 'Hide hidden files' : 'Show hidden files'} onPress={() => setShowHidden(v => !v)} />
+      <IconButton icon="cloud-upload-outline" size={18} label="Upload files to this folder" onPress={() => void uploadFiles()} />
       <IconButton icon="refresh" size={18} label="Refresh" onPress={() => { setReload(r => r + 1); }} />
     </Header>
     <View style={{ paddingHorizontal: 12, gap: 8, paddingBottom: 6 }}>
@@ -104,6 +144,15 @@ export default function Files() {
       <Pressable accessibilityRole="button" onPress={openSort} style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 2 }}><Ionicons name="swap-vertical" size={12} color={colors.muted} /><T style="caption1" color="secondary">{sortLabel}</T></Pressable>
     </View>
     <ErrorNotice message={error} />
+    {upload ? <View style={{ marginHorizontal: 12, marginBottom: 6, padding: 10, gap: 6, borderRadius: 12, backgroundColor: colors.fill, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <Ionicons name="cloud-upload-outline" size={15} color={colors.muted} />
+        <T style="footnote" weight="600" numberOfLines={1} styleOverride={{ flex: 1 }}>{upload.count > 1 ? `${upload.index + 1} of ${upload.count} · ` : ''}{upload.name}</T>
+        <Pressable accessibilityRole="button" accessibilityLabel="Cancel upload" hitSlop={8} onPress={() => uploadAbort.current?.abort()}><T style="caption1" color="secondary">Cancel</T></Pressable>
+      </View>
+      <View style={{ height: 4, borderRadius: 2, backgroundColor: colors.border, overflow: 'hidden' }}><View style={{ width: `${upload.total ? Math.min(100, Math.round(upload.sent / upload.total * 100)) : 0}%`, height: 4, backgroundColor: colors.primary }} /></View>
+      <T style="caption2" color="secondary">{upload.phase === 'copy' ? 'Saving into this folder…' : `${formatSize(upload.sent)}${upload.total ? ` of ${formatSize(upload.total)}` : ''}${upload.detail ? ` · ${upload.detail}` : ''}`}</T>
+    </View> : null}
     {entries === null ? <SkeletonRows rows={9} indent={false} /> : <FlatList
       ref={list} data={shown} keyExtractor={e => e.name}
       onContentSizeChange={() => { if (!highlight || path !== (dir ?? '')) return; const i = shown.findIndex(e => e.name === highlight); if (i > 2) list.current?.scrollToIndex({ index: i, viewPosition: 0.3, animated: true }); }}

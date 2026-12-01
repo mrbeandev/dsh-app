@@ -22,3 +22,10 @@ describe('tool titles (Web UI parity)', () => {
     expect(toolLabel('glob')).toBe('Search');
   });
 });
+
+describe('workflow summary', () => {
+  it('shows the workflow name and description, not the script', () => {
+    const args = JSON.stringify({ meta: { name: 'saidit-bug-audit', description: 'Parallel bug audit' }, args: { root: '/x' }, script: 'const schema={type:"object"}' });
+    expect(toolSummary('workflow', args)).toBe('saidit-bug-audit — Parallel bug audit');
+  });
+});
