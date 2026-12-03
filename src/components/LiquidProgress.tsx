@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AccessibilityInfo, Animated, Easing, StyleSheet, View } from 'react-native';
 import { useApp } from '../state/app';
+import { isForeground, onForegroundChange } from '../lib/foregroundState';
 import { T } from './ui';
 
 /**
@@ -14,11 +15,14 @@ export function LiquidProgress({ progress, label, height = 46 }: { progress: num
   const [fill] = useState(() => new Animated.Value(0));
   const [wave] = useState(() => new Animated.Value(0));
   useEffect(() => { Animated.timing(fill, { toValue: Math.max(0, Math.min(1, progress)), duration: 260, easing: Easing.out(Easing.cubic), useNativeDriver: false }).start(); }, [progress, fill]);
+  const [fg, setFg] = useState(isForeground);
+  useEffect(() => onForegroundChange(setFg), []);
   useEffect(() => {
+    if (!fg) return; // no looping in the background (frames would pile up until the app returns)
     let loop: Animated.CompositeAnimation | null = null;
     void AccessibilityInfo.isReduceMotionEnabled().then(reduce => { if (reduce) return; loop = Animated.loop(Animated.timing(wave, { toValue: 1, duration: 1400, easing: Easing.linear, useNativeDriver: true })); loop.start(); });
     return () => loop?.stop();
-  }, [wave]);
+  }, [wave, fg]);
   const fillWidth = fill.interpolate({ inputRange: [0, 1], outputRange: [0, width] });
   const crest = wave.interpolate({ inputRange: [0, 0.5, 1], outputRange: [-3, 3, -3] });
   const shimmer = wave.interpolate({ inputRange: [0, 1], outputRange: [-width, width] });

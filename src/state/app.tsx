@@ -1,3 +1,4 @@
+import { useForegroundState } from '../lib/foregroundState';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AppState as RNAppState, Platform, useColorScheme } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
@@ -43,10 +44,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // so busy streams don't re-render the whole app.
   const lastSyncAt = useRef(0);
   const lastSync = useCallback(() => lastSyncAt.current, []);
-  const [sessions, setSessions] = useState<Session[]>([]); const [workspaces, setWorkspaces] = useState<Frame[]>([]);
+  const [sessions, setSessions] = useForegroundState<Session[]>([]); const [workspaces, setWorkspaces] = useForegroundState<Frame[]>([]);
   const [archived, setArchived] = useState<string[]>([]); const [pinned, setPinned] = useState<string[]>([]);
   const [status, setStatus] = useState('disconnected'); const [savedUrl, setSavedUrl] = useState(''); const [loading, setLoading] = useState(true);
-  const [pending, setPending] = useState<Frame[]>([]); const [theme, setTheme] = useState<ThemeMode>('system'); const system = useColorScheme();
+  const [pending, setPending] = useForegroundState<Frame[]>([]); const [theme, setTheme] = useState<ThemeMode>('system'); const system = useColorScheme();
   const catalog = useRef<{ sessions: Session[]; workspaces: Frame[] }>({ sessions: [], workspaces: [] });
   const refreshFlight = useRef<Promise<void> | null>(null);
   // Live projection frames arrive many times a second while an agent works; serialising the whole
@@ -76,7 +77,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await writeCatalog({ url: c.connection.url, ...catalog.current, savedAt: Date.now() }, epoch);
     })();
     refreshFlight.current = task; try { await task; } finally { if (refreshFlight.current === task) refreshFlight.current = null; }
-  }, []);
+  }, [setSessions, setWorkspaces]);
   // Offline outbox: messages typed while disconnected are delivered here, in order, once connected.
   // One drain at a time per Harness connection (see outboxDrains): a live send that must follow waiting
   // messages waits for the running drain instead of starting a second one.
@@ -130,14 +131,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setWorkspaces(catalog.current.workspaces); persist(); scheduleRefresh();
     });
     next.connectStreams(); await refresh();
-  }, [refresh, persist, flushOutbox]);
+  }, [refresh, persist, flushOutbox, setPending, setSessions, setWorkspaces]);
   const disconnect = async () => { current.current?.disconnect(); current.current = null; setClient(null); setSessions([]); setWorkspaces([]); setArchived([]); setPinned([]); setPending([]); setStatus('disconnected'); await credentials.clear(); };
   /** Merge authoritative projection values for one session (e.g. from its follow snapshot). */
   const applyProjections = useCallback((sessionId: string, values: Record<string, unknown>) => {
     if (!values || !Object.keys(values).length) return;
     catalog.current.sessions = catalog.current.sessions.map(s => s.sessionId === sessionId ? withValues(s, values) : s);
     setSessions(catalog.current.sessions);
-  }, []);
+  }, [setSessions]);
   /** Sync now: reconnect the live socket if it dropped, then reload threads and workspaces. */
   const resync = useCallback(async () => {
     const c = current.current; if (!c || offlineRef.current) return;
@@ -185,7 +186,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const network = await Network.getNetworkStateAsync().catch(() => null);
     if (network && deviceIsOffline(network)) { offlineRef.current = true; setDeviceOffline(true); setStatus('offline'); }
     else if (active) await connect(c);
-  }).catch(() => setStatus('offline')).finally(() => { if (active) setLoading(false); }); return () => { active = false; current.current?.disconnect(); }; }, [connect]);
+  }).catch(() => setStatus('offline')).finally(() => { if (active) setLoading(false); }); return () => { active = false; current.current?.disconnect(); }; }, [connect, setSessions, setWorkspaces]);
   return <Context.Provider value={{ onSessionStatus, lastSync, resync, flushOutbox, applyProjections, client, sessions, workspaces, archived, pinned, status: deviceOffline ? 'offline' : status, deviceOffline, savedUrl, loading, pending, theme, colors: (theme === 'system' ? system === 'dark' : theme === 'dark') ? dark : light, connect, disconnect, refresh, refreshWorkspace, setTheme, dismiss: id => setPending(p => p.filter(x => x.eventId !== id)) }}>{children}</Context.Provider>;
 }
 export function useApp() { const value = useContext(Context); if (!value) throw new Error('AppProvider missing'); return value; }

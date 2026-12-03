@@ -1,3 +1,4 @@
+import { useForegroundState } from '../../lib/foregroundState';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, AppState, Easing, FlatList, Platform, Pressable, StyleSheet, View } from 'react-native';
 // Frame-by-frame keyboard tracking: the composer follows the keyboard down when it hides, instead of
@@ -116,7 +117,8 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
     holdAnchor: (on: boolean) => setAnchorHolds(n => Math.max(0, n + (on ? 1 : -1))),
   }), []);
   const atBottom = useRef(true); const userScrolled = useRef(false); const [jumpVisible, setJumpVisible] = useState(false); const jumpShown = useRef(false);
-  const [records, setRecords] = useState<WireEvent[]>([]); const [live, setLive] = useState('');
+  // Live frames keep arriving in the background; don't re-render then (see foregroundState).
+  const [records, setRecords] = useForegroundState<WireEvent[]>([]); const [live, setLive] = useForegroundState('');
   const [sending, setSending] = useState<{ key: string; text: string; mode: 'queue' | 'steer'; progress?: number; bytes?: number }[]>([]);
   const [error, setError] = useState(''); const [running, setRunning] = useState(false); const [cursor, setCursor] = useState(-1); const [hasMore, setHasMore] = useState(false);
   const list = useRef<FlatList>(null); const target = useRef<View>(null); const liveChunks = useRef<Map<number, Frame>>(new Map());
@@ -241,7 +243,7 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
       }
     });
     return () => { active = false; sync.abort(); stop(); clearTimeout(saveTimer); if (receivedLive) void writeHistory(harnessUrl, id, { ...history.current, savedAt: Date.now() }, epoch, generation).catch(() => {}); };
-  }, [client, id, harnessUrl, refresh, address, applyProjections, generation]));
+  }, [client, id, harnessUrl, refresh, address, applyProjections, generation, setLive, setRecords]));
   const rows = useMemo(() => foldTurns(records, buildTranscript(records)), [records]);
   // Expanding a lite step loads its full events: phone DB first, the Harness once if never stored.
   const steps = useMemo(() => ({ sessionId: id, load: (from: number, to: number) => turnEvents(client, harnessUrl, id, address, cursor, from, to) }), [client, harnessUrl, id, address, cursor]);
@@ -509,7 +511,7 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
       } catch (e) { setError(errorMessage(e)); return; }
     }
     setPendingJump(entry.seq);
-  }, [client, records, id, cursor, harnessUrl, address]);
+  }, [client, records, id, cursor, harnessUrl, address, setRecords]);
   useEffect(() => {
     if (pendingJump === null) return;
     // The turn's prompt row: the oldest user row at/after the turn/start seq (data is newest-first).

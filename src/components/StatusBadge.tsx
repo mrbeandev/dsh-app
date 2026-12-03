@@ -1,7 +1,19 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import Animated, { cancelAnimation, Easing, ReduceMotion, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useApp } from '../state/app';
+import { isForeground, onForegroundChange } from '../lib/foregroundState';
+
+/**
+ * Endless animations must stop while the app is in the background. With "Stay connected in background"
+ * the process keeps running, so every animation frame still produces a UI update, but nothing is drawn:
+ * the updates pile up and are all applied when the app returns (a freeze of a minute or more, or an ANR).
+ */
+function useAnimating(still: boolean) {
+  const [fg, setFg] = useState(isForeground);
+  useEffect(() => onForegroundChange(setFg), []);
+  return !still && fg;
+}
 
 export type BadgeKind = 'working' | 'input' | 'unseen' | 'none';
 
@@ -21,12 +33,12 @@ export function StatusBadge({ kind, size = 12 }: { kind: BadgeKind; size?: numbe
 
 function Spinner({ size }: { size: number }) {
   const { colors } = useApp(); const still = useReducedMotion();
-  const turn = useSharedValue(0);
+  const turn = useSharedValue(0); const animating = useAnimating(still);
   useEffect(() => {
-    if (still) return;
+    if (!animating) return;
     turn.value = withRepeat(withTiming(1, { duration: 1100, easing: Easing.linear, reduceMotion: ReduceMotion.Never }), -1, false);
     return () => cancelAnimation(turn);
-  }, [still, turn]);
+  }, [animating, turn]);
   const arc = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value * 360}deg` }] }));
   const dot = Math.round(size * 0.42);
   return <>
@@ -39,13 +51,13 @@ function Spinner({ size }: { size: number }) {
 function Radiate({ size, kind }: { size: number; kind: 'input' | 'unseen' }) {
   const { colors } = useApp(); const still = useReducedMotion();
   const color = kind === 'input' ? colors.warning : colors.link;
-  const t = useSharedValue(0);
+  const t = useSharedValue(0); const animating = useAnimating(still);
   useEffect(() => {
-    if (still) return;
+    if (!animating) return;
     // Attention pulses faster than "finished", so it stands out more.
     t.value = withRepeat(withTiming(1, { duration: kind === 'input' ? 1200 : 2000, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.Never }), -1, false);
     return () => cancelAnimation(t);
-  }, [still, t, kind]);
+  }, [animating, t, kind]);
   const ring = useAnimatedStyle(() => ({ opacity: 0.55 * (1 - t.value), transform: [{ scale: 0.5 + t.value * 0.9 }] }));
   const glow = useAnimatedStyle(() => ({ opacity: kind === 'input' ? 0.35 + 0.35 * Math.sin(t.value * Math.PI) : 0.25 }));
   const dot = Math.round(size * 0.5);

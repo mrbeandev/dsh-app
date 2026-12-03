@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AccessibilityInfo, Animated, Easing, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { useApp } from '../state/app';
+import { isForeground, onForegroundChange } from '../lib/foregroundState';
 
 const SHINE = require('../../assets/brand/whale-shine.png');
 const GLOW = require('../../assets/brand/whale-glow.png');
@@ -11,7 +12,11 @@ const SHINE_CYCLE = 3000;
 /** Shared looping driver (0→1). Reduce Motion: holds still at a mid value instead of animating. */
 function useLoop(duration: number) {
   const [v] = useState(() => new Animated.Value(0));
+  // Paused in the background: a loop keeps producing frames there that pile up until the app returns.
+  const [fg, setFg] = useState(isForeground);
+  useEffect(() => onForegroundChange(setFg), []);
   useEffect(() => {
+    if (!fg) return;
     let loop: Animated.CompositeAnimation | null = null; let active = true;
     void AccessibilityInfo.isReduceMotionEnabled().then(reduce => {
       if (!active) return;
@@ -20,7 +25,7 @@ function useLoop(duration: number) {
       loop.start();
     }).catch(() => {});
     return () => { active = false; loop?.stop(); };
-  }, [v, duration]);
+  }, [v, duration, fg]);
   return v;
 }
 
