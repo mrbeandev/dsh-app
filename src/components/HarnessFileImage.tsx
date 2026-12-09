@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { Image, Platform, Pressable, View } from 'react-native';
 import { Directory, File, Paths } from 'expo-file-system';
 import { useApp } from '../state/app';
-import { fileMediaUrl } from '../lib/fileMedia';
+import { fetch as expoFetch } from 'expo/fetch';
+import { fileMediaUrl, resolveFileRedirect } from '../lib/fileMedia';
 import { ImageViewer } from './ImageViewer';
 import { Loading } from './Loader';
 import { T } from './ui';
@@ -40,8 +41,18 @@ export function HarnessFileImage({ path, alt }: { path: string; alt?: string }) 
       const target = new File(dir, cacheName(key));
       if (target.exists && (target.size ?? 0) > 0) return target.uri;
       await client.ensureTransferAuth();
-      const file = await File.downloadFileAsync(url, target, { headers: client.transferHeaders, idempotent: true });
-      return file.uri;
+      const download = async (force: boolean) => {
+        if (force) await client.ensureTransferAuth(true);
+        // Ask for the redirect ourselves (see resolveFileRedirect), then download the final URL with the cookie.
+        const head = await expoFetch(url, { method: 'GET', redirect: 'manual', headers: client.transferHeaders });
+        if (head.status === 401) throw new Error('response has status: 401');
+        if (head.status === 404) throw new Error('404 not found');
+        const final = head.status >= 300 && head.status < 400 ? resolveFileRedirect(url, head.headers.get('location')) : url;
+        if (target.exists) target.delete();
+        return (await File.downloadFileAsync(final, target, { headers: client.transferHeaders, idempotent: true })).uri;
+      };
+      // A 401 can also mean the saved login went stale: mint a fresh one and try once more.
+      try { return await download(false); } catch (e) { if (!/401/.test(String((e as Error)?.message ?? e))) throw e; return await download(true); }
     })().then(done, fail);
     return () => { live = false; };
   }, [client, key, path, uri]);

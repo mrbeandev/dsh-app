@@ -23,3 +23,14 @@ describe('images linked in agent replies', () => {
     expect(fileMediaUrl('http://127.0.0.1:3080/', '/a b.png')).toBe('http://127.0.0.1:3080/api/file?path=%2Fa%20b.png');
   });
 });
+
+describe('Harness file redirect', async () => {
+  const { resolveFileRedirect } = await import('./fileMedia');
+  it('turns the relative Location into the final URL on the same Harness', () => {
+    const req = 'https://dsh.example.dev/api/file?path=%2Ftmp%2Fa.png';
+    expect(resolveFileRedirect(req, '?path=%2Ftmp%2Fa.png&v=1%3A2')).toBe('https://dsh.example.dev/api/file?path=%2Ftmp%2Fa.png&v=1%3A2');
+  });
+  it('keeps the original URL when there is no redirect', () => {
+    expect(resolveFileRedirect('https://h/api/file?path=x', null)).toBe('https://h/api/file?path=x');
+  });
+});

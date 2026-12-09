@@ -33,3 +33,15 @@ export function isWebImage(destination: string) {
 export function fileMediaUrl(baseUrl: string, path: string) {
   return new URL(`api/file?path=${encodeURIComponent(path)}`, baseUrl.endsWith('/') ? baseUrl : baseUrl + '/').href;
 }
+
+/**
+ * The Harness answers `/api/file?path=…` with a 302 to `?path=…&v=<version>`, and only the redirected
+ * request returns the bytes. Android's native downloader follows that redirect *without* the login cookie
+ * we pass, so the second request got 401 ("response has status: 401"). Build the final URL from the
+ * Location header ourselves, so the request that serves the file carries the cookie.
+ */
+export function resolveFileRedirect(requestUrl: string, location: string | null | undefined) {
+  if (!location) return requestUrl;
+  try { return new URL(location, requestUrl).href; } catch { return requestUrl; }
+}
+
