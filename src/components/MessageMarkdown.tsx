@@ -40,7 +40,7 @@ function CodeBlock({ code, lang, colors }: { code: string; lang?: string; colors
   const [wrap, setWrap] = useState(true);
   const long = code.split('\n').some(l => l.length > 40);
   const copy = () => { void Clipboard.setStringAsync(code).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); };
-  const body = <Text selectable style={{ color: colors.text, fontFamily: MONO, fontSize: 11.5, lineHeight: 17, paddingHorizontal: 12, paddingVertical: 10 }}>{code}</Text>;
+  const body = <Text style={{ color: colors.text, fontFamily: MONO, fontSize: 11.5, lineHeight: 17, paddingHorizontal: 12, paddingVertical: 10 }}>{code}</Text>;
   const chip = ({ pressed }: { pressed: boolean }) => ({ flexDirection: 'row' as const, alignItems: 'center' as const, gap: 4, height: 26, paddingHorizontal: 8, borderRadius: 13, opacity: pressed ? 0.6 : 1 });
   return <View style={{ marginVertical: 6, borderRadius: 12, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, backgroundColor: colors.panel }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 12, paddingRight: 4, height: 30, backgroundColor: colors.fill, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border }}>
@@ -72,10 +72,10 @@ export const MessageMarkdown = memo(function MessageMarkdown({ text }: { text: s
     fence: node => <CodeBlock key={node.key} code={node.content.replace(/\n$/, '')} lang={(node as any).sourceInfo?.trim().split(/\s+/)[0]} colors={colors} />,
     code_block: node => <CodeBlock key={node.key} code={node.content.replace(/\n$/, '')} colors={colors} />,
     // Inline code: tinted monospace chip that stays on the text line.
-    code_inline: (node, _c, _p, _s, inherited) => <Text key={node.key} selectable style={[inherited, { fontFamily: MONO, fontSize: 11.5, color: colors.codeInline, backgroundColor: colors.fill }]}>{` ${node.content} `}</Text>,
+    code_inline: (node, _c, _p, _s, inherited) => <Text key={node.key} style={[inherited, { fontFamily: MONO, fontSize: 11.5, color: colors.codeInline, backgroundColor: colors.fill }]}>{` ${node.content} `}</Text>,
     // Quote: accent bar + tinted card.
     blockquote: (node, children) => <View key={node.key} style={{ flexDirection: 'row', marginVertical: 6, borderRadius: 10, overflow: 'hidden', backgroundColor: colors.fill }}><View style={{ width: 3, backgroundColor: colors.primary }} /><View style={{ flex: 1, paddingHorizontal: 10, paddingTop: 7, paddingBottom: 1 }}>{children}</View></View>,
-    text: (node, _children, _parents, _styles, inherited) => <Text key={node.key} selectable style={[inherited, { color: inherited?.color ?? colors.text }]}>{node.content}</Text>,
+    text: (node, _children, _parents, _styles, inherited) => <Text key={node.key} style={[inherited, { color: inherited?.color ?? colors.text }]}>{node.content}</Text>,
   };
   return <Markdown markdownit={parser} rules={rules} onLinkPress={url => { if (safeMessageLink(url)) void Linking.openURL(url).catch(() => {}); else openLocal?.(url); return false; }} style={{
     body: { color: colors.text, fontSize: 12.5, lineHeight: 18 },

@@ -6,6 +6,7 @@ import { AttachmentImage } from './AttachmentImage';
 import { WorkflowCard } from './WorkflowCard';
 import { Dots } from './Loader';
 import Ionicons from '@expo/vector-icons/Ionicons';
+import * as Clipboard from 'expo-clipboard';
 import { useApp } from '../state/app';
 import { T } from './ui';
 import { MessageMarkdown } from './MessageMarkdown';
@@ -106,12 +107,21 @@ function ProcessRow({ icon, iconColor, title, detail, children, load, tone, busy
 }
 
 function Mono({ text, label, max = 4000, color }: { text: string; label?: string; max?: number; color?: string }) {
-  const { colors } = useApp();
+  const { colors } = useApp(); const [copied, setCopied] = useState(false);
   const body = text.length > max ? `${text.slice(0, max)}\n… ${text.length - max} more characters` : text;
+  // Not selectable: inside the scrolling chat, Android started text selections whenever a scroll touch
+  // lingered on it. Copy is a button instead (the full text, not the shortened view).
+  const copy = () => { void Clipboard.setStringAsync(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); };
   return <View>
-    {label ? <View style={{ paddingHorizontal: 10, paddingTop: 7 }}><T style="caption2" color="tertiary" weight="600" styleOverride={{ letterSpacing: 0.5 }}>{label.toUpperCase()}</T></View> : null}
+    <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 10, paddingRight: 4, paddingTop: 3 }}>
+      <View style={{ flex: 1 }}>{label ? <T style="caption2" color="tertiary" weight="600" styleOverride={{ letterSpacing: 0.5 }}>{label.toUpperCase()}</T> : null}</View>
+      <Pressable accessibilityRole="button" accessibilityLabel={copied ? 'Copied' : `Copy ${label ?? 'text'}`} onPress={copy} hitSlop={6} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 3, height: 24, paddingHorizontal: 6, borderRadius: 12, opacity: pressed ? 0.5 : 1 })}>
+        <Ionicons name={copied ? 'checkmark' : 'copy-outline'} size={12} color={colors.tertiary} />
+        <T style="caption2" color="tertiary">{copied ? 'Copied' : 'Copy'}</T>
+      </Pressable>
+    </View>
     {/* Wrapped: a sideways ScrollView here couldn't be scrolled inside the chat's pinch/swipe gestures, so long lines were cut off. */}
-    <Text selectable style={{ color: color ?? colors.muted, fontFamily: MONO, fontSize: 11, lineHeight: 16, paddingHorizontal: 10, paddingVertical: 7 }}>{body}</Text>
+    <Text style={{ color: color ?? colors.muted, fontFamily: MONO, fontSize: 11, lineHeight: 16, paddingHorizontal: 10, paddingVertical: 7 }}>{body}</Text>
   </View>;
 }
 
@@ -169,7 +179,7 @@ export const ChatRow = memo(function ChatRow({ row, onUserAction, onReplyAction,
       if (row.lite) return <ProcessRow icon="document-lock-outline" title="System prompt" detail={row.bytes ? `${Math.max(1, Math.round(row.bytes / 4 / 100) / 10)}k tokens` : undefined} load={async () => { const r = fullRow(await loadRange(seq, seq), row.id); return r?.kind === 'system' ? <Mono text={r.text} max={6000} /> : null; }} />;
       return <ProcessRow icon="document-lock-outline" title="System prompt" detail={`${Math.max(1, Math.round(row.text.length / 4 / 100) / 10)}k tokens`}><Mono text={row.text} max={6000} /></ProcessRow>;
     case 'failure':
-      return <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingVertical: 2 }}><View style={{ width: 7, height: 7, borderRadius: 4, marginTop: 6, backgroundColor: row.warning ? colors.warning : colors.danger }} /><View style={{ flex: 1 }}><T style="footnote" color={row.warning ? 'secondary' : 'danger'} selectable>{row.text}</T></View></View>;
+      return <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingVertical: 2 }}><View style={{ width: 7, height: 7, borderRadius: 4, marginTop: 6, backgroundColor: row.warning ? colors.warning : colors.danger }} /><View style={{ flex: 1 }}><T style="footnote" color={row.warning ? 'secondary' : 'danger'}>{row.text}</T></View></View>;
     case 'notice':
       return <View style={{ alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10, backgroundColor: colors.fill, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, flexDirection: 'row', gap: 6, alignItems: 'center' }}><Ionicons name="code-slash-outline" size={13} color={colors.muted} /><T style="footnote" color="secondary">{row.label}</T>{row.text ? <T style="caption1" color="tertiary" numberOfLines={1}>{row.text}</T> : null}</View>;
     case 'turn':
