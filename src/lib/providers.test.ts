@@ -23,12 +23,15 @@ describe('adding an AI provider (Harness web UI parity)', () => {
     expect(calls[0]).toEqual(['settings/mutate', { ns: 'llm-pi-ai', ops: [{ op: 'set', path: ['providers', 'my-router'], value: { displayName: 'My Router', apiKeyEnv: 'MY_ROUTER_API_KEY', api: 'openai-completions', baseURL: 'https://router.example/v1', models: [{ id: 'm1' }] } }] }]);
     expect(JSON.stringify(calls[0])).not.toContain('sk-test'); // the key never goes into settings
     expect(calls[1]).toEqual(['credentials/set', { ref: 'MY_ROUTER_API_KEY', value: 'sk-test' }]);
-    expect(calls[2]).toEqual(['settings/mutate', { ns: 'agent-default-model', ops: [{ op: 'set', path: ['provider'], value: 'my-router' }, { op: 'set', path: ['model'], value: 'm1' }] }]);
+    expect(calls[2]).toEqual(['settings/mutate', { ns: 'agent-default-model', ops: [{ op: 'set', path: ['provider'], value: 'my-router' }, { op: 'set', path: ['model'], value: 'm1' }, { op: 'unset', path: ['reasoningEffort'] }] }]);
   });
-  it('a built-in provider only needs its key', async () => {
+  it('a built-in provider gets a profile naming its key, then the key', async () => {
     const { calls, client } = fake();
     await addBuiltInProvider(client, { provider: 'anthropic', apiKey: 'k' });
-    expect(calls).toEqual([['credentials/set', { ref: 'ANTHROPIC_API_KEY', value: 'k' }]]);
+    expect(calls).toEqual([
+      ['settings/mutate', { ns: 'llm-pi-ai', ops: [{ op: 'set', path: ['providers', 'anthropic', 'apiKeyEnv'], value: 'ANTHROPIC_API_KEY' }] }],
+      ['credentials/set', { ref: 'ANTHROPIC_API_KEY', value: 'k' }],
+    ]);
   });
   it('refuses a bad route or no models', async () => {
     const { client } = fake();

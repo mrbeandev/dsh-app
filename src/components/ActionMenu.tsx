@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useApp } from '../state/app';
 import { T } from './ui';
@@ -17,7 +17,7 @@ export function ActionMenuProvider({ children }: { children: React.ReactNode }) 
   return <Ctx.Provider value={show}>
     {children}
     {spec ? <Sheet visible onClose={() => setSpec(null)} title={spec.title} height={Math.min(0.85, 0.2 + spec.actions.length * 0.065)}>
-      <View style={{ paddingHorizontal: 12, gap: 8 }}>
+      <ScrollView contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 12, gap: 8 }}>
         {spec.subtitle ? <View style={{ paddingHorizontal: 4 }}><T style="caption1" color="secondary" numberOfLines={2}>{spec.subtitle}</T></View> : null}
         <View style={{ borderRadius: 14, overflow: 'hidden', backgroundColor: colors.fill, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border }}>
           {spec.actions.map((a, i) => <View key={a.label}>
@@ -28,7 +28,7 @@ export function ActionMenuProvider({ children }: { children: React.ReactNode }) 
             </Pressable>
           </View>)}
         </View>
-      </View>
+      </ScrollView>
     </Sheet> : null}
   </Ctx.Provider>;
 }

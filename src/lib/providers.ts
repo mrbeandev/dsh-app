@@ -75,14 +75,22 @@ export async function addCustomProvider(client: HarnessClient, p: { route: strin
   if (p.defaultModel) await setDefaultModel(client, p.route, p.defaultModel);
 }
 
-/** A built-in provider only needs its key (plus a default model, if chosen). */
+/**
+ * A built-in provider needs its key plus a profile naming that key: without the profile the Harness never
+ * enables the provider, so storing the key alone (as before 13.1.0) had no effect.
+ */
 export async function addBuiltInProvider(client: HarnessClient, p: { provider: string; apiKey: string; defaultModel?: string }) {
+  await client.call('settings/mutate', { ns: LLM_NS, ops: [{ op: 'set', path: ['providers', p.provider, 'apiKeyEnv'], value: keyRefFor(p.provider) }] });
   await client.call('credentials/set', { ref: keyRefFor(p.provider), value: p.apiKey });
   if (p.defaultModel) await setDefaultModel(client, p.provider, p.defaultModel);
 }
 
-export async function setDefaultModel(client: HarnessClient, provider: string, model: string) {
-  await client.call('settings/mutate', { ns: DEFAULT_MODEL_NS, ops: [{ op: 'set', path: ['provider'], value: provider }, { op: 'set', path: ['model'], value: model }] });
+/** Default for new sessions. The reasoning level belongs to the model, so an old one is cleared unless given. */
+export async function setDefaultModel(client: HarnessClient, provider: string, model: string, reasoningEffort?: string) {
+  await client.call('settings/mutate', { ns: DEFAULT_MODEL_NS, ops: [
+    { op: 'set', path: ['provider'], value: provider }, { op: 'set', path: ['model'], value: model },
+    reasoningEffort ? { op: 'set', path: ['reasoningEffort'], value: reasoningEffort } : { op: 'unset', path: ['reasoningEffort'] },
+  ] });
 }
 
 /** Whether the Harness can run an agent: at least one model in the catalog it can actually use. */

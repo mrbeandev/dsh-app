@@ -1,6 +1,6 @@
 import { useForegroundState } from '../../lib/foregroundState';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, AppState, Easing, FlatList, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Animated, AppState, Easing, FlatList, Keyboard, Platform, Pressable, StyleSheet, View } from 'react-native';
 // Frame-by-frame keyboard tracking: the composer follows the keyboard down when it hides, instead of
 // staying mid-screen over a blank area until the window finishes resizing.
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -10,10 +10,13 @@ import { Dots, SkeletonChat } from '../../components/Loader';
 import { useActionMenu } from '../../components/ActionMenu';
 import { ComposerContext, runQueuedNow, toQueueItem } from '../../components/ComposerContext';
 import { useDialog } from '../../components/Dialog';
+import { useShortcuts } from '../../lib/keyboard';
+import { getZone, setZone, useZone } from '../../lib/listNav';
+import { forkErrorMessage, forkSession, turnEndFor } from '../../lib/fork';
 import { rewindTo, setPendingDraft, takePendingDraft } from '../../lib/rewind';
 import { clearDraft, flushDraft, peekDraft, readDraft, saveDraft } from '../../lib/draftStore';
 import * as Clipboard from 'expo-clipboard';
-import { useLocalSearchParams, router, useFocusEffect } from 'expo-router';
+import { useLocalSearchParams, router, useFocusEffect, useIsFocused } from 'expo-router';
 import { cacheEpoch, readHistory, writeHistory, type CachedHistory } from '../../lib/cache';
 import { useSessionGeneration } from '../../lib/sessionReset';
 import { randomUUID } from 'expo-crypto';
@@ -326,12 +329,23 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
         await Clipboard.setStringAsync(text || answer);
       } catch (e) { await dialog.alert('Couldn’t Copy', errorMessage(e), 'danger'); }
     };
+    // Like the web UI's fork button under a reply: copy the conversation up to the end of that turn.
+    const forkSeq = isSubagent ? undefined : turnEndFor(records, toSeq);
+    const fork = async () => {
+      if (!client || forkSeq === undefined) return;
+      try {
+        const forked = await forkSession(client, { sessionId: id, atSeq: forkSeq, title: session ? sessionTitle(session) : undefined, taken: sessions.map(sessionTitle) });
+        if (pane) pane.select(forked); else router.replace({ pathname: '/thread/[id]', params: { id: forked, harness: harnessUrl } });
+        void refresh().catch(() => {});
+      } catch (e) { await dialog.alert('Couldn’t Fork', forkErrorMessage(e), 'danger'); }
+    };
     menu({ title: 'Assistant reply', subtitle: answer.length > 90 ? `${answer.slice(0, 90)}…` : answer, actions: [
       { label: 'Copy Reply', icon: 'copy-outline', detail: 'The answer text (Markdown)', onPress: () => { void Clipboard.setStringAsync(answer); } },
       { label: 'Select Text', icon: 'text-outline', detail: 'Pick part of the reply to copy', onPress: () => setSelectText(answer) },
+      ...(forkSeq !== undefined ? [{ label: 'Fork from Here', icon: 'git-branch-outline' as const, detail: 'New session with the conversation up to this reply', onPress: () => { void fork(); } }] : []),
       ...(turn ? [{ label: 'Copy with Tool Calls', icon: 'list-outline' as const, detail: `Thinking, ${turn.tools} tool call${turn.tools === 1 ? '' : 's'} with inputs and outputs, and the reply`, onPress: () => { void copyAll(); } }] : []),
     ] });
-  }, [menu, dialog, rows, steps]);
+  }, [menu, dialog, rows, steps, records, client, id, isSubagent, session, sessions, refresh, pane, harnessUrl]);
   // Optimistic send (Web UI parity): the draft clears and a "Sending…" bubble appears immediately; on
   // a slow tunnel the request can take seconds. A failure removes the bubble and restores the draft.
   const imports = useImports(client, id, setError, harnessUrl);
@@ -536,6 +550,27 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
   const subtitle = [workspace, status === 'connected' ? (working ? 'Working…' : undefined) : 'Offline'].filter(Boolean).join(' · ');
   const toLatest = () => scrollToBottom();
   const goBack = useCallback(() => { if (embedded) return; if (router.canGoBack()) router.back(); else router.replace('/'); }, [embedded]);
+  // Physical keyboard: arrows and paging scroll the chat (the list is inverted: a larger offset is older).
+  const screenFocused = useIsFocused(); const zone = useZone();
+  const keyScroll = useRef({ at: 0, to: 0, max: Infinity, page: 500 });
+  const scrollKey = (step: (page: number) => number, { state, repeat }: { state: string; repeat: boolean }) => {
+    if (state !== 'idle') Keyboard.dismiss();
+    const k = keyScroll.current; const now = Date.now();
+    // While an animated scroll is still running, continue from its target.
+    const to = Math.min(k.max, Math.max(0, (now - k.at < 300 ? k.to : scrollY.current) + step(k.page)));
+    k.at = now; k.to = to; userScrolled.current = true; markInteraction(600);
+    list.current?.scrollToOffset({ offset: to, animated: !repeat });
+  };
+  useShortcuts({
+    up: { when: 'empty', run: e => scrollKey(() => 110, e) }, down: { when: 'empty', run: e => scrollKey(() => -110, e) },
+    pageup: { when: 'empty', run: e => scrollKey(p => p * 0.85, e) }, pagedown: { when: 'empty', run: e => scrollKey(p => -p * 0.85, e) },
+    home: { when: 'empty', run: e => scrollKey(() => Infinity, e) }, end: { when: 'empty', run: () => scrollToBottom() },
+  }, screenFocused && (!embedded || zone === 'chat'));
+  useShortcuts({ escape: { when: 'always', run: ({ state }) => {
+    if (embedded && getZone() === 'list') return false;
+    if (state !== 'idle') { Keyboard.dismiss(); setZone('chat'); } else goBack();
+  } } }, screenFocused);
+  useShortcuts({ left: { when: 'empty', run: () => { Keyboard.dismiss(); goBack(); } } }, screenFocused && !embedded);
   const chat = <SwipeBack onBack={goBack} enabled={!promptsOpen && !embedded}><Screen edges={['top', 'bottom']}>
     <KeyboardAvoidingView onLayout={e => diagnostic('chat.layout', { ...e.nativeEvent.layout })} style={{ flex: 1 }} behavior="padding">
       <GlassTarget target={target}>
@@ -547,7 +582,7 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
           maintainVisibleContentPosition={anchorHolds ? undefined : MVCP}
           initialNumToRender={14} maxToRenderPerBatch={12} windowSize={11} removeClippedSubviews={Platform.OS === 'android'}
           onScrollBeginDrag={() => { userScrolled.current = true; markInteraction(); }} onMomentumScrollEnd={() => markInteraction(400)}
-          onScroll={e => { const y = e.nativeEvent.contentOffset.y; scrollY.current = y; markInteraction(600); if (!userScrolled.current) return; atBottom.current = y < 100; const show = y > 300; if (show !== jumpShown.current) { jumpShown.current = show; setJumpVisible(show); } }} scrollEventThrottle={16}
+          onScroll={e => { const y = e.nativeEvent.contentOffset.y; scrollY.current = y; keyScroll.current.max = Math.max(0, e.nativeEvent.contentSize.height - e.nativeEvent.layoutMeasurement.height); keyScroll.current.page = e.nativeEvent.layoutMeasurement.height; markInteraction(600); if (!userScrolled.current) return; atBottom.current = y < 100; const show = y > 300; if (show !== jumpShown.current) { jumpShown.current = show; setJumpVisible(show); } }} scrollEventThrottle={16}
           onEndReached={() => { if (hasMore) void older(); }} onEndReachedThreshold={1.2}
           onScrollToIndexFailed={info => { list.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false }); setTimeout(() => list.current?.scrollToIndex({ index: info.index, viewPosition: 0.35, animated: true }), 120); }}
           keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled"

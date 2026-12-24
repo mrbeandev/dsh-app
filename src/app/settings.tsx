@@ -11,6 +11,8 @@ import { useDialog } from '../components/Dialog';
 import { Header, IconButton, Row, Screen, Section, T, s } from '../components/ui';
 import { UpdateSection } from '../components/UpdateCard';
 import { NotificationSection } from '../components/NotificationSettings';
+import { showShortcuts } from '../components/KeyboardShortcuts';
+import { useKeyboardConnected } from '../lib/keyboard';
 import { DiagnosticSettings } from '../components/DiagnosticSettings';
 
 /** Settings as an iOS grouped-inset list (HIG › Lists and tables). */
@@ -29,7 +31,7 @@ export function SettingsPane({ panel, onClose, focus }: { panel?: boolean; onClo
   const menu = useActionMenu();
   useFocusEffect(useCallback(() => { void listCaches().then(setCaches).catch(() => {}); void getCacheLimitMb().then(setLimit); }, []));
   const total = caches.reduce((sum, c) => sum + c.bytes, 0);
-  const sendMode = useSendMode();
+  const sendMode = useSendMode(); const keyboard = useKeyboardConnected();
   const chooseSendMode = () => menu({
     title: 'Send While Working', subtitle: 'What tapping Send does while the agent is still working. Long-press Send does the other one.',
     actions: [
@@ -55,11 +57,12 @@ export function SettingsPane({ panel, onClose, focus }: { panel?: boolean; onClo
     <Section header="Harness">
       <Row icon="server-outline" title={host || 'Connect Harness'} subtitle={host ? (status === 'connected' ? 'Connected' : status[0].toUpperCase() + status.slice(1)) : 'URL and auth token'} onPress={() => router.push('/connect')} />
       {client ? <Row icon="log-out-outline" title="Disconnect" destructive chevron={false} onPress={() => void dialog.confirm({ title: 'Disconnect?', message: 'Your saved token is removed from this device. Cached chats stay until you clear them.', confirm: 'Disconnect', destructive: true, icon: 'log-out-outline' }).then(ok => { if (ok) void disconnect().then(() => router.replace('/')); })} /> : null}
-          {client ? <Row icon="sparkles-outline" title="Add AI Provider" subtitle="API key and models for this Harness" onPress={() => router.push('/add-provider')} /> : null}
+      {client ? <Row icon="sparkles-outline" title="AI Providers" subtitle="API keys, models and the default model" onPress={() => router.push('/ai-providers')} /> : null}
     </Section>
     <LocalHarnessSettings />
     <Section header="Chat" footer={sendMode === 'steer' ? 'While the agent is working, Send steers: your message reaches it at its next step. Long-press Send to queue it for after the turn instead.' : 'While the agent is working, Send queues your message for after the current turn. Long-press Send to steer it in at the next step instead.'}>
       <Row icon="paper-plane-outline" iconTint={colors.muted} title="Send While Working" value={sendMode === 'steer' ? 'Steer' : 'Queue'} onPress={chooseSendMode} />
+      {keyboard ? <Row icon="keypad-outline" iconTint={colors.muted} title="Keyboard Shortcuts" subtitle="Or press Shift+?" onPress={showShortcuts} /> : null}
     </Section>
     <Section header="Appearance" footer="System follows your device’s Light or Dark setting.">
       {(['system', 'light', 'dark'] as const).map(t => <Row key={t} title={t[0].toUpperCase() + t.slice(1)} selected={theme === t} chevron={false} onPress={() => setTheme(t)} />)}

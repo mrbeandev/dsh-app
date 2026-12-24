@@ -111,9 +111,9 @@ export function Field({ label, ...props }: TextInputProps & { label: string }) {
 }
 
 /** Search field: 36 pt capsule with a magnifying glass, matching the iOS search bar. */
-export function SearchField({ value, onChangeText, placeholder, glass = false }: { value: string; onChangeText: (v: string) => void; placeholder: string; glass?: boolean }) {
+export function SearchField({ value, onChangeText, placeholder, glass = false, inputRef, onFocusChange }: { value: string; onChangeText: (v: string) => void; placeholder: string; glass?: boolean; inputRef?: React.Ref<TextInput>; onFocusChange?: (focused: boolean) => void }) {
   const { colors } = useApp();
-  const inner = <><Ionicons name="search" size={16} color={colors.muted} /><TextInput accessibilityLabel={placeholder} value={value} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor={colors.muted} returnKeyType="search" clearButtonMode="while-editing" style={[type.body, { flex: 1, color: colors.text, paddingVertical: 0, height: 36 }]} />{value && Platform.OS !== 'ios' ? <IconButton icon="close-circle" size={17} tint={colors.tertiary} label="Clear search" onPress={() => onChangeText('')} /> : null}</>;
+  const inner = <><Ionicons name="search" size={16} color={colors.muted} /><TextInput ref={inputRef} onFocus={() => onFocusChange?.(true)} onBlur={() => onFocusChange?.(false)} accessibilityLabel={placeholder} value={value} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor={colors.muted} returnKeyType="search" clearButtonMode="while-editing" style={[type.body, { flex: 1, color: colors.text, paddingVertical: 0, height: 36 }]} />{value && Platform.OS !== 'ios' ? <IconButton icon="close-circle" size={17} tint={colors.tertiary} label="Clear search" onPress={() => onChangeText('')} /> : null}</>;
   return glass ? <Glass radius={11} depth="control" style={s.search}>{inner}</Glass> : <View style={[s.search, paneFinish(colors, 'control')]}>{inner}</View>;
 }
 

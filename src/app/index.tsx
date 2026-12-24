@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Image, Pressable, RefreshControl, SectionList, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Image, Keyboard, Pressable, RefreshControl, SectionList, StyleSheet, TextInput, View } from 'react-native';
 import { SkeletonRows } from '../components/Loader';
 import { UpdateBanner } from '../components/UpdateCard';
 import { SyncStatus } from '../components/SyncStatus';
@@ -8,7 +8,7 @@ import { SubagentBranches, SubagentToggle } from '../components/SubagentTree';
 import { childIndex, subagentTree, threadWorking } from '../lib/subagents';
 import type { Session } from '../lib/protocol';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { router } from 'expo-router';
+import { router, useIsFocused } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp } from '../state/app';
 import { Button, Empty, ErrorNotice, Header, IconButton, ScrollEdge, SearchField, Screen, T, slop } from '../components/ui';
@@ -16,6 +16,9 @@ import { snippetLine, useContentSearch } from '../lib/useContentSearch';
 import { Glass, GlassTarget, GlassTargetProvider } from '../components/Glass';
 import { sessionTitle, isListedSession } from '../lib/protocol';
 import { errorMessage } from '../lib/harness';
+import { forkErrorMessage, forkSession } from '../lib/fork';
+import { useShortcuts } from '../lib/keyboard';
+import { getZone, moveCursor, navRows, setZone, useZone, type NavRow } from '../lib/listNav';
 import { groupWorkspaces } from '../lib/workspaces';
 import { relativeTime } from '../lib/time';
 import { useActionMenu } from '../components/ActionMenu';
@@ -85,6 +88,57 @@ function SessionList({ selectedId, onOpen, onSettings }: { selectedId?: string |
   const workingCount = sessions.filter(x => isListedSession(x) && working(x)).length;
   const toggle = (id: string) => setOpenState(p => ({ ...p, [id]: !isOpen(id) }));
   const showMore = (id: string) => setShown(p => ({ ...p, [id]: (p[id] ?? SESSIONS_SHOWN) + SESSIONS_PAGE }));
+  // ---- Physical keyboard: a selector over workspaces, sessions and subagents ----
+  const screenFocused = useIsFocused(); const zone = useZone(); const splitView = !!onOpen;
+  const [cursor, setCursor] = useState<string | null>(null); const [searching, setSearching] = useState(false);
+  const inList = !splitView || zone === 'list'; const shownCursor = inList ? cursor : null;
+  const searchRef = useRef<TextInput>(null); const listRef = useRef<SectionList<Session, any>>(null); const scrollY = useRef(0);
+  const rowViews = useRef(new Map<string, View>());
+  const rowRef = useCallback((key: string) => (v: View | null) => { if (v) rowViews.current.set(key, v); else rowViews.current.delete(key); }, []);
+  const nav = () => navRows(sections, isOpen, sid => { const s = byId.get(sid); return s ? subagentTree(s, subIndex, byId) : []; }, subOpen);
+  const toggleSub = (sid: string) => setSubOpen(o => ({ ...o, [sid]: !o[sid] }));
+  const move = (by: 1 | -1) => setCursor(moveCursor(nav(), cursor, by, selectedId ? `s:${selectedId}` : undefined));
+  const activate = (r: NavRow | undefined) => {
+    if (!r) { move(1); return; }
+    if (r.kind === 'workspace') toggle(r.id); else if (r.kind === 'more') showMore(r.id);
+    else { setZone('chat'); openThread(r.id, client?.connection.url ?? savedUrl); }
+  };
+  const current = () => nav().find(r => r.key === cursor);
+  const enterList = () => { Keyboard.dismiss(); setZone('list'); const rows = nav(); if (!rows.some(r => r.key === cursor)) setCursor(moveCursor(rows, null, 1, selectedId ? `s:${selectedId}` : undefined)); };
+  const step = (by: 1 | -1) => { const all = nav().filter(r => r.kind === 'session'); const at = all.findIndex(r => r.id === selectedId); const next = all[at < 0 ? 0 : at + by]; if (next) openThread(next.id); };
+  useShortcuts({
+    up: { when: 'empty', run: () => move(-1) }, down: { when: 'empty', run: () => move(1) },
+    enter: { when: 'idle', run: () => activate(current()) },
+    right: { when: 'idle', run: () => { const r = current(); if (r?.kind === 'workspace') toggle(r.id); else if (r?.expandable) toggleSub(r.id); else setZone('chat'); } },
+    left: { when: 'idle', run: () => { const r = current(); if (!r) return; if (r.open) { if (r.kind === 'workspace') toggle(r.id); else toggleSub(r.id); } else if (r.parent) setCursor(r.parent); } },
+  }, screenFocused && inList && !searching);
+  useShortcuts({ left: { when: 'empty', run: enterList } }, screenFocused && splitView && zone === 'chat' && !searching);
+  useShortcuts({ down: { when: 'always', run: enterList }, enter: { when: 'always', run: enterList } }, screenFocused && searching);
+  useShortcuts({ escape: { when: 'always', run: ({ state }) => {
+    if (searching) { Keyboard.dismiss(); if (query) setQuery(''); return; }
+    if (state !== 'idle' || (getZone() === 'chat' && selectedId)) return false;
+    setZone('chat');
+  } } }, screenFocused && (splitView || searching));
+  useShortcuts({ 'alt+up': { when: 'always', run: () => step(-1) }, 'alt+down': { when: 'always', run: () => step(1) } }, screenFocused && splitView);
+  useShortcuts({
+    'ctrl+k': { when: 'always', run: () => { listRef.current?.getScrollResponder()?.scrollTo({ y: 0, animated: false }); searchRef.current?.focus(); } },
+    'ctrl+n': { when: 'always', run: () => { if (client) router.push('/new'); } },
+  }, screenFocused);
+  // Keep the selector on screen, clear of the floating header and New task button.
+  useEffect(() => {
+    if (!shownCursor) return;
+    const t = setTimeout(() => {
+      const row = rowViews.current.get(shownCursor); const frame = target.current; if (!row || !frame) return;
+      frame.measureInWindow((_fx, fy, _fw, fh) => row.measureInWindow((_x, y, _w, h) => {
+        const over = y - (fy + insets.top + 70), under = y + h - (fy + fh - insets.bottom - 76);
+        const by = over < 0 ? over : under > 0 ? under : 0;
+        if (by) listRef.current?.getScrollResponder()?.scrollTo({ y: Math.max(0, scrollY.current + by), animated: false });
+      }));
+    }, 30);
+    return () => clearTimeout(t);
+  }, [shownCursor, insets.top, insets.bottom]);
+  const ring = (key: string) => (shownCursor === key ? `0 0 0 2px ${colors.link}` : undefined);
+
   // Pull-to-refresh = the same full sync as the "Synced …" button: reconnect the live socket if it dropped,
   // then re-fetch sessions/workspaces. Keep the spinner up briefly so a fast refresh is still visible.
   const reload = async () => {
@@ -125,6 +179,13 @@ function SessionList({ selectedId, onOpen, onSettings }: { selectedId?: string |
       { label: isPinned ? 'Unpin' : 'Pin to Top', icon: isPinned ? 'pin' : 'pin-outline', onPress: () => act(() => client!.call(isPinned ? 'workspace/unpinSession' : 'workspace/pinSession', { request: { sessionId } })) },
       { label: 'Browse Files', icon: 'folder-open-outline', onPress: () => router.push({ pathname: '/files', params: { sessionId } }) },
       { label: 'Open Terminal', icon: 'terminal-outline', onPress: () => router.push({ pathname: '/terminal', params: { sessionId } }) },
+      { label: 'Fork Session', icon: 'git-branch-outline', detail: 'Continues in a copy; this one stays as it is', onPress: () => { void (async () => {
+        if (!client) return;
+        try {
+          const fork = await forkSession(client, { sessionId, title, taken: sessions.map(sessionTitle) });
+          openThread(fork, client.connection.url); void refresh().catch(() => {});
+        } catch (e) { await dialog.alert('Couldn’t Fork', forkErrorMessage(e), 'danger'); }
+      })(); } },
       ...(unseen.has(sessionId) ? [] : [{ label: 'Mark as Unread', icon: 'ellipse' as const, detail: 'Shows the blue dot until you open it', onPress: () => markUnread(sessionId) }]),
       { label: 'Clear Cache', icon: 'refresh-outline', detail: 'Re-downloads this chat from the Harness', onPress: () => { void refreshWorkspace([sessionId]).catch(e => setError(errorMessage(e))); } },
       { label: 'Archive', icon: 'archive-outline', destructive: true, detail: 'Hides it from the list; nothing is deleted', onPress: () => act(() => client!.call('workspace/archiveSession', { request: { sessionId, stopActivity: true } })) },
@@ -133,7 +194,7 @@ function SessionList({ selectedId, onOpen, onSettings }: { selectedId?: string |
 
   return <Screen edges={['top']}>
     <GlassTarget target={target}>
-      {loading ? <View style={{ paddingTop: 70 }}><SkeletonRows rows={10} /></View> : <SectionList
+      {loading ? <View style={{ paddingTop: 70 }}><SkeletonRows rows={10} /></View> : <SectionList ref={listRef} onScroll={e => { scrollY.current = e.nativeEvent.contentOffset.y; }} scrollEventThrottle={16} extraData={shownCursor}
         sections={sections}
         stickySectionHeadersEnabled={false}
         keyExtractor={x => x.sessionId}
@@ -150,7 +211,7 @@ function SessionList({ selectedId, onOpen, onSettings }: { selectedId?: string |
             </Pressable>
             <SyncStatus />
           </View>
-          <SearchField value={query} onChangeText={setQuery} placeholder="Search sessions and messages" />
+          <SearchField value={query} onChangeText={setQuery} placeholder="Search sessions and messages" inputRef={searchRef} onFocusChange={setSearching} />
           {query.trim().length >= 3 && (content.loading || contentHits.length) ? <View style={{ gap: 4 }}>
             <T style="caption2" color="secondary" weight="600" styleOverride={{ letterSpacing: 0.4 }}>{content.loading && !contentHits.length ? 'SEARCHING MESSAGES…' : 'FOUND IN MESSAGES'}</T>
             {contentHits.map(h => { const s2 = byId.get(h.sessionId); return <Pressable key={h.sessionId} accessibilityRole="button" accessibilityLabel={`${s2 ? sessionTitle(s2) : 'Session'}: ${snippetLine(h.snippet)}`}
@@ -167,7 +228,7 @@ function SessionList({ selectedId, onOpen, onSettings }: { selectedId?: string |
             <IconButton icon="information-circle-outline" size={18} tint={colors.muted} label="What the session markers mean" onPress={() => void dialog.alert('Session markers', 'Spinning green ring — the agent is still working.\nOrange dot with a pulsing glow — the agent needs your answer.\nBlue dot with a radiating ring — finished while you were away; you haven’t opened it yet.\n\nNext to a workspace name, the same badge shows the most urgent status of any session inside it (needs answer, then working, then finished), even when the workspace is collapsed.\n\n⑂ N on the right — how many subagents the session has. It turns green while any of them is working.')} />
           </View>
         </View></>}
-        renderSectionHeader={({ section }) => { const open = isOpen(section.id); const roll = workspaceStatus(section.sessions, { input: x => pending.some(p => p.agentId === x.sessionId), working, unseen: x => unseen.has(x.sessionId) }); return <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, padding: 4, marginHorizontal: 12, marginTop: 7, marginBottom: open ? 3 : 0, borderRadius: 11, backgroundColor: colors.card, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, boxShadow: `inset 0 1px 0 ${colors.rim}` }}>
+        renderSectionHeader={({ section }) => { const open = isOpen(section.id); const roll = workspaceStatus(section.sessions, { input: x => pending.some(p => p.agentId === x.sessionId), working, unseen: x => unseen.has(x.sessionId) }); return <View ref={rowRef(`w:${section.id}`)} collapsable={false} style={{ flexDirection: 'row', alignItems: 'center', gap: 5, padding: 4, marginHorizontal: 12, marginTop: 7, marginBottom: open ? 3 : 0, borderRadius: 11, backgroundColor: colors.card, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, boxShadow: ring(`w:${section.id}`) ?? `inset 0 1px 0 ${colors.rim}` }}>
           <Pressable accessibilityRole="button" accessibilityLabel={`${section.title}, ${section.sessions.length} sessions${roll.kind !== 'none' ? `, ${workspaceStatusLabel(roll.counts)}` : ''}`} accessibilityState={{ expanded: open }} onPress={() => toggle(section.id)} style={({ pressed }) => ({ flex: 1, minHeight: 32, paddingHorizontal: 5, borderRadius: 8, backgroundColor: pressed ? colors.state : 'transparent', flexDirection: 'row', alignItems: 'center', gap: 7, opacity: pressed ? 0.6 : 1 })}>
             <Ionicons name={open ? 'chevron-down' : 'chevron-forward'} size={12} color={colors.muted} style={{ width: 12 }} />
             <Ionicons name={open ? 'folder-open-outline' : 'folder-outline'} size={14} color={colors.muted} />
@@ -178,7 +239,7 @@ function SessionList({ selectedId, onOpen, onSettings }: { selectedId?: string |
           <WorkspaceAction icon="add" label={`New session in ${section.title}`} disabled={!client || !live} onPress={() => router.push({ pathname: '/new', params: { cwd: section.path } })} />
           <WorkspaceAction icon="ellipsis-horizontal" label={`Options for ${section.title}`} onPress={() => workspaceMenu(section)} />
         </View>; }}
-        renderSectionFooter={({ section }) => section.more ? <Pressable accessibilityRole="button" accessibilityLabel={`Show ${Math.min(SESSIONS_PAGE, section.more)} more sessions in ${section.title}`} onPress={() => showMore(section.id)} style={({ pressed }) => ({ marginLeft: 29, paddingLeft: 26, paddingVertical: 8, borderLeftWidth: StyleSheet.hairlineWidth * 2, borderLeftColor: colors.separator, flexDirection: 'row', alignItems: 'center', gap: 6, opacity: pressed ? 0.5 : 1 })}><Ionicons name="chevron-down" size={12} color={colors.primary} /><T style="caption1" color="accent">{`Show ${Math.min(SESSIONS_PAGE, section.more)} more · ${section.more} hidden`}</T></Pressable> : null}
+        renderSectionFooter={({ section }) => section.more ? <Pressable ref={rowRef(`m:${section.id}`)} accessibilityRole="button" accessibilityLabel={`Show ${Math.min(SESSIONS_PAGE, section.more)} more sessions in ${section.title}`} onPress={() => showMore(section.id)} style={({ pressed }) => ({ marginLeft: 29, marginRight: 12, paddingLeft: 26, paddingVertical: 8, borderRadius: shownCursor === `m:${section.id}` ? 8 : 0, boxShadow: ring(`m:${section.id}`), borderLeftWidth: StyleSheet.hairlineWidth * 2, borderLeftColor: colors.separator, flexDirection: 'row', alignItems: 'center', gap: 6, opacity: pressed ? 0.5 : 1 })}><Ionicons name="chevron-down" size={12} color={colors.primary} /><T style="caption1" color="accent">{`Show ${Math.min(SESSIONS_PAGE, section.more)} more · ${section.more} hidden`}</T></Pressable> : null}
         renderItem={({ item, index, section }) => {
           const self = !!item.running && live; const active = working(item); const attention = pending.some(p => p.agentId === item.sessionId);
           const finished = !active && !attention && unseen.has(item.sessionId);
@@ -186,16 +247,16 @@ function SessionList({ selectedId, onOpen, onSettings }: { selectedId?: string |
           return <View style={{ marginLeft: 29, paddingLeft: 15, marginRight: 12, paddingBottom: 3 }}>
             <View pointerEvents="none" style={{ position: 'absolute', left: 0, top: 0, bottom: index === section.data.length - 1 && !section.more ? 19 : 0, width: 1, backgroundColor: colors.border }} />
             <View pointerEvents="none" style={{ position: 'absolute', left: 0, top: 16, width: 15, height: 1, backgroundColor: colors.border }} />
-            <Pressable accessibilityRole="button" accessibilityLabel={`${sessionTitle(item)}${self ? ', working' : active ? ', a subagent is working' : ''}${attention ? ', needs input' : ''}${finished ? ', finished, not seen yet' : ''}`} onPress={() => openThread(item.sessionId, client?.connection.url ?? savedUrl)} onLongPress={client ? () => threadMenu(item.sessionId, sessionTitle(item)) : undefined} delayLongPress={350} accessibilityState={selectedId !== undefined ? { selected: selectedId === item.sessionId } : undefined} style={({ pressed }) => ({ minHeight: 32, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: selectedId === item.sessionId ? colors.text : colors.border, backgroundColor: pressed || selectedId === item.sessionId ? colors.state : colors.panel })}>
+            <Pressable ref={rowRef(`s:${item.sessionId}`)} accessibilityRole="button" accessibilityLabel={`${sessionTitle(item)}${self ? ', working' : active ? ', a subagent is working' : ''}${attention ? ', needs input' : ''}${finished ? ', finished, not seen yet' : ''}`} onPress={() => openThread(item.sessionId, client?.connection.url ?? savedUrl)} onLongPress={client ? () => threadMenu(item.sessionId, sessionTitle(item)) : undefined} delayLongPress={350} accessibilityState={selectedId !== undefined ? { selected: selectedId === item.sessionId } : undefined} style={({ pressed }) => ({ minHeight: 32, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 10, boxShadow: ring(`s:${item.sessionId}`), borderWidth: StyleSheet.hairlineWidth, borderColor: selectedId === item.sessionId ? colors.text : colors.border, backgroundColor: pressed || selectedId === item.sessionId ? colors.state : colors.panel })}>
               {/* One slot: the animated status replaces the chat icon when there is one. */}
               {attention || active || finished ? <View style={{ width: 13, alignItems: 'center' }}><StatusBadge kind={attention ? 'input' : active ? 'working' : 'unseen'} size={12} /></View>
                 : <Ionicons name="chatbubble-outline" size={13} color={colors.tertiary} />}
               <T style="footnote" numberOfLines={1} styleOverride={{ flex: 1 }}>{sessionTitle(item)}</T>
               {pinned.includes(item.sessionId) ? <Ionicons name="pin" size={11} color={colors.muted} /> : null}
-              <SubagentToggle nodes={tree} open={!!subOpen[item.sessionId]} onToggle={() => setSubOpen(o => ({ ...o, [item.sessionId]: !o[item.sessionId] }))} />
+              <SubagentToggle nodes={tree} open={!!subOpen[item.sessionId]} onToggle={() => toggleSub(item.sessionId)} />
               <T style="caption2" color="secondary">{relativeTime(item.updatedAt)}</T>
             </Pressable>
-            {subOpen[item.sessionId] && tree.length ? <SubagentBranches nodes={tree} live={live} status={sid => ({ input: pending.some(p => p.agentId === sid), unseen: unseen.has(sid) })} onOpen={n => openThread(n.session.sessionId, client?.connection.url ?? savedUrl)} /> : null}
+            {subOpen[item.sessionId] && tree.length ? <SubagentBranches nodes={tree} openIds={subOpen} onToggle={toggleSub} cursor={shownCursor} rowRef={rowRef} live={live} status={sid => ({ input: pending.some(p => p.agentId === sid), unseen: unseen.has(sid) })} onOpen={n => openThread(n.session.sessionId, client?.connection.url ?? savedUrl)} /> : null}
           </View>;
         }}
         ListEmptyComponent={<View style={{ flex: 1, justifyContent: 'center', paddingTop: 40, gap: 20 }}>

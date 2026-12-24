@@ -13,6 +13,10 @@ import { AttachmentTray } from './AttachmentTray';
 import type { ModelChoice } from './ModelPicker';
 import type * as DocumentPicker from 'expo-document-picker';
 import { diagnostic } from '../lib/diagnostics';
+import { useIsFocused } from 'expo-router';
+import { useShortcuts } from '../lib/keyboard';
+import { setZone, useZone } from '../lib/listNav';
+import { useSplitPane } from '../lib/layout';
 import { useLayoutDiagnostics } from '../lib/useLayoutDiagnostics';
 
 /**
@@ -65,6 +69,17 @@ export function ChatComposer({ sessionId, draft, onChange, onSend, onStop, runni
   }, [expanded, reveal]);
   // While the agent works, a tap uses the preferred mode (Settings › Chat) and a long-press the other one.
   const action = sendActions(sendMode);
+  // Physical keyboard. The key can arrive just before the last typed letter's text update, so sending waits a
+  // moment and then uses the newest draft.
+  const screenFocused = useIsFocused(); const zone = useZone(); const embedded = !!useSplitPane()?.embedded;
+  const sendByKey = (other: boolean) => { if (canSend && !stop) send(running && !offline ? (other ? action.longPress : action.tap) : 'queue'); };
+  const keySend = useRef(sendByKey);
+  useEffect(() => { keySend.current = sendByKey; });
+  useShortcuts({
+    'ctrl+enter': { when: 'always', run: () => { setTimeout(() => keySend.current(false), 60); } },
+    'ctrl+shift+enter': { when: 'always', run: () => { setTimeout(() => keySend.current(true), 60); } },
+  }, focused && screenFocused);
+  useShortcuts({ enter: { when: 'idle', run: () => { inputRef.current?.focus(); } } }, screenFocused && !disabled && (!embedded || zone === 'chat'));
   const sendButton = <Pressable accessibilityRole="button" accessibilityLabel={stop ? 'Stop' : offline ? 'Save to send when online' : running ? (action.tap === 'steer' ? 'Steer message' : 'Queue message') : 'Send'} accessibilityHint={running && !stop ? (action.tap === 'steer' ? 'Long-press to queue: deliver after this turn instead of at the next step' : 'Long-press to steer: deliver at the agent’s next step instead of after this turn') : undefined} disabled={!canSend} onPressIn={() => { pressStart.current = Date.now(); }} onPress={stop ? (justSent ? undefined : onStop) : () => { const held = Date.now() - pressStart.current >= HOLD_MS; send(running && !offline ? (held ? action.longPress : action.tap) : 'queue'); }} hitSlop={DOWN_SLOP} style={({ pressed }) => ({ width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: canSend && !stop ? colors.text : pressed ? colors.state : 'transparent', opacity: pressed ? 0.7 : 1 })}><Ionicons name={stop ? 'stop' : 'arrow-up'} size={stop ? 12 : 19} color={canSend && !stop ? colors.bg : canSend ? colors.muted : colors.tertiary} /></Pressable>;
   return <>
     <View ref={diagnosticRef} collapsable={false} onLayout={e => diagnostic('composer.layout', { ...e.nativeEvent.layout })} style={{ paddingHorizontal: 10, paddingTop: 6, paddingBottom: 4 }}>
@@ -78,7 +93,7 @@ export function ChatComposer({ sessionId, draft, onChange, onSend, onStop, runni
           <Animated.View style={{ width: reveal.interpolate({ inputRange: [0, 1], outputRange: [onImport ? 34 : 0, 0] }), opacity: compactOpacity, overflow: 'hidden', marginBottom: 1 }} pointerEvents={expanded ? 'none' : 'auto'}>
             {onImport ? <Pressable key="plus-compact" accessibilityRole="button" accessibilityLabel={offline ? "Import files (needs a connection)" : "Import files"} disabled={disabled || offline} onPress={() => setImportOpen(true)} hitSlop={DOWN_SLOP} style={({ pressed }) => ({ width: 34, height: 34, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: pressed ? colors.state : 'transparent', opacity: disabled || offline ? 0.4 : 1 })}><Ionicons name="add" size={22} color={colors.muted} /></Pressable> : null}
           </Animated.View>
-          <TextInput ref={inputRef} onFocus={() => { diagnostic('composer.focus', { focused: true }); setFocused(true); }} onBlur={() => { diagnostic('composer.focus', { focused: false }); setFocused(false); }} accessibilityLabel="Message" value={draft} onChangeText={onChange} multiline placeholder={disabled ? 'Reconnect to send…' : offline ? 'Offline — messages send when reconnected' : 'Ask anything…'} placeholderTextColor={colors.muted} editable={!disabled} style={[type.subhead, { flex: 1 }, { fontSize: 13, lineHeight: 18, color: colors.text, minHeight: 36, maxHeight: expanded ? 132 : 36, paddingHorizontal: 8, paddingTop: 8, paddingBottom: 6, textAlignVertical: 'top' }]} />
+          <TextInput ref={inputRef} onFocus={() => { diagnostic('composer.focus', { focused: true }); setFocused(true); setZone('chat'); }} onBlur={() => { diagnostic('composer.focus', { focused: false }); setFocused(false); }} accessibilityLabel="Message" value={draft} onChangeText={onChange} multiline placeholder={disabled ? 'Reconnect to send…' : offline ? 'Offline — messages send when reconnected' : 'Ask anything…'} placeholderTextColor={colors.muted} editable={!disabled} style={[type.subhead, { flex: 1 }, { fontSize: 13, lineHeight: 18, color: colors.text, minHeight: 36, maxHeight: expanded ? 132 : 36, paddingHorizontal: 8, paddingTop: 8, paddingBottom: 6, textAlignVertical: 'top' }]} />
           <Animated.View style={{ width: reveal.interpolate({ inputRange: [0, 1], outputRange: [34, 0] }), opacity: compactOpacity, overflow: 'hidden', marginBottom: 1 }} pointerEvents={expanded ? 'none' : 'auto'}>
             {sendButton}
           </Animated.View>

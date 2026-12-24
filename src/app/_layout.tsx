@@ -10,6 +10,7 @@ import { NotificationProvider } from '../state/notifications';
 import { UnseenProvider } from '../state/unseen';
 import { BetaDiagnostics } from '../components/BetaDiagnostics';
 import { Dimensions } from 'react-native';
+import { KeyboardShortcuts } from '../components/KeyboardShortcuts';
 import { useEffect, useState } from 'react';
 import { Freeze } from 'react-freeze';
 import { isForeground, onForegroundChange } from '../lib/foregroundState';
@@ -34,6 +35,7 @@ function Navigation() {
   const screen = Dimensions.get('screen'); const orientation = isTabletScreen(screen.width, screen.height) ? 'default' as const : 'portrait' as const;
   return <Freeze freeze={frozen}>
     <BetaDiagnostics />
+    <KeyboardShortcuts />
     <StatusBar style={colors.dark ? 'light' : 'dark'} />
     <Stack screenOptions={{ headerShown: false, orientation, contentStyle: { backgroundColor: colors.bg }, animation: 'slide_from_right', animationDuration: 220 }}>
       <Stack.Screen name="index" />
@@ -42,6 +44,7 @@ function Navigation() {
       <Stack.Screen name="settings" options={{ presentation: 'modal' }} />
       <Stack.Screen name="workspace-new" options={{ presentation: 'modal' }} />
       <Stack.Screen name="local-setup" options={{ presentation: 'modal' }} />
+      <Stack.Screen name="ai-providers" />
       <Stack.Screen name="add-provider" options={{ presentation: 'modal' }} />
       {/* Chat: transparent card so the interactive swipe-back reveals the screen underneath. */}
       <Stack.Screen name="thread/[id]" options={{ presentation: 'transparentModal', animation: 'slide_from_right', contentStyle: { backgroundColor: 'transparent' } }} />
