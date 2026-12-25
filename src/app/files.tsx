@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as DocumentPicker from 'expo-document-picker';
 import { FlatList, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SkeletonRows } from '../components/Loader';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useApp } from '../state/app';
-import { Empty, ErrorNotice, Header, IconButton, Screen, SearchField, T } from '../components/ui';
+import { useSession } from '../state/sessions';
+import { Empty, ErrorNotice, PaneHeader, IconButton, Screen, SearchField, T } from '../components/ui';
 import { errorMessage } from '../lib/harness';
 import { storedFilePath, uploadRaw } from '../lib/upload';
 import { ShellBrowser } from '../lib/shellBrowse';
@@ -30,11 +31,16 @@ function iconFor(e: FileEntry): IconName {
 
 /** Workspace file browser over the official read-only workspaceFiles API, with download to device. */
 export default function Files() {
+  const params = useLocalSearchParams<{ sessionId: string; root?: string; dir?: string; focus?: string }>();
+  return <FilesPane {...params} />;
+}
+
+export type FilesPaneProps = { sessionId: string; root?: string; dir?: string; focus?: string; panel?: boolean; onClose?: () => void; /** Panel: goes up one folder; false when already at the top. */ backRef?: React.Ref<() => boolean>; /** Panel: show a file in the same place. */ onOpenFile?: (path: string, size?: number) => void };
+export function FilesPane({ sessionId, root, dir, focus, panel, onClose, onOpenFile, backRef }: FilesPaneProps) {
   // `dir` opens a sub-folder (relative to the workspace) and `focus` highlights an entry in it — used when
   // a file/folder link in an agent reply is tapped.
-  const { sessionId, root, dir, focus } = useLocalSearchParams<{ sessionId: string; root?: string; dir?: string; focus?: string }>();
-  const { client, colors, sessions } = useApp();
-  const workspaceRoot = root || sessions.find(x => x.sessionId === sessionId)?.cwd;
+  const { client, colors } = useApp(); const session = useSession(sessionId);
+  const workspaceRoot = root || session?.cwd;
   const [path, setPath] = useState(dir ?? ''); const [entries, setEntries] = useState<CachedFileEntry[] | null>(null); const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState(''); const [query, setQuery] = useState(''); const [showHidden, setShowHidden] = useState(false);
   const menu = useActionMenu();
@@ -80,6 +86,7 @@ export default function Files() {
     };
   }, [client, sessionId, path, reload]);
   const go = (p: string) => { setEntries(null); setError(''); setPath(p); };
+  useImperativeHandle(backRef, () => () => { if (!path) return false; go(path.split('/').filter(Boolean).slice(0, -1).join('/')); return true; }, [path]);
   // Upload: the Harness stores the bytes through its own upload endpoint, then one fenced shell command copies
   // that stored file into this folder (no overwrite: "name (1).ext"), byte-for-byte verified.
   const [upload, setUpload] = useState<{ name: string; index: number; count: number; sent: number; total: number; detail: string; phase: 'upload' | 'copy' } | null>(null);
@@ -127,13 +134,13 @@ export default function Files() {
     { label: sortDir === 'asc' ? 'Switch to Descending' : 'Switch to Ascending', icon: (sortDir === 'asc' ? 'arrow-down' : 'arrow-up') as IconName, onPress: () => setSortDir(d => (d === 'asc' ? 'desc' : 'asc')) },
   ] });
 
-  return <Screen readable>
-    <Header title="Files" subtitle={root ? root.split('/').filter(Boolean).pop() : undefined} back>
+  return <Screen readable={!panel} edges={panel ? ['top'] : undefined}>
+    <PaneHeader title="Files" subtitle={panel ? undefined : root ? root.split('/').filter(Boolean).pop() : undefined} panel={panel} onClose={onClose} onExpand={() => router.push({ pathname: '/files', params: { sessionId, root, dir: path } })}>
       <IconButton icon="swap-vertical" size={18} label={`Sort: ${sortLabel}`} onPress={openSort} />
       <IconButton icon={showHidden ? 'eye-outline' : 'eye-off-outline'} size={18} label={showHidden ? 'Hide hidden files' : 'Show hidden files'} onPress={() => setShowHidden(v => !v)} />
       <IconButton icon="cloud-upload-outline" size={18} label="Upload files to this folder" onPress={() => void uploadFiles()} />
       <IconButton icon="refresh" size={18} label="Refresh" onPress={() => { setReload(r => r + 1); }} />
-    </Header>
+    </PaneHeader>
     <View style={{ paddingHorizontal: 12, gap: 8, paddingBottom: 6 }}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ alignItems: 'center', gap: 2 }}>
         <Pressable accessibilityRole="button" onPress={() => go('')} style={{ paddingVertical: 6, paddingHorizontal: 4 }}><T style="footnote" weight="600" color={crumbs.length ? 'secondary' : 'primary'}>Workspace</T></Pressable>
@@ -161,7 +168,7 @@ export default function Files() {
       ListHeaderComponent={path ? <Pressable accessibilityRole="button" accessibilityLabel="Up one folder" onPress={() => go(crumbs.slice(0, -1).join('/'))} style={({ pressed }) => [s.row, { opacity: pressed ? 0.5 : 1 }]}><Ionicons name="arrow-up" size={17} color={colors.muted} /><T style="footnote" color="secondary">..</T></Pressable> : null}
       ListEmptyComponent={!error ? <Empty icon="folder-open-outline" title={query ? 'No Matches' : 'Empty Folder'} detail={query ? 'Nothing here matches your filter.' : showHidden ? 'This folder has no files.' : 'No visible files. Tap the eye to show hidden files.'} /> : null}
       ListFooterComponent={truncated ? <T style="caption1" color="secondary" align="center">Folder has more entries than the Harness lists at once.</T> : null}
-      renderItem={({ item }) => <Pressable accessibilityRole="button" accessibilityLabel={`${item.type === 'directory' ? 'Folder' : 'File'} ${item.name}`} onPress={() => item.type === 'directory' ? go(join(item.name)) : router.push({ pathname: '/file', params: { sessionId, path: join(item.name), size: String(item.size ?? '') } })} style={({ pressed }) => [s.row, { backgroundColor: pressed || (highlight === item.name && path === (dir ?? '')) ? colors.fill : 'transparent' }]}>
+      renderItem={({ item }) => <Pressable accessibilityRole="button" accessibilityLabel={`${item.type === 'directory' ? 'Folder' : 'File'} ${item.name}`} onPress={() => item.type === 'directory' ? go(join(item.name)) : onOpenFile ? onOpenFile(join(item.name), item.size) : router.push({ pathname: '/file', params: { sessionId, path: join(item.name), size: String(item.size ?? '') } })} style={({ pressed }) => [s.row, { backgroundColor: pressed || (highlight === item.name && path === (dir ?? '')) ? colors.fill : 'transparent' }]}>
         <Ionicons name={iconFor(item)} size={18} color={item.type === 'directory' ? colors.primary : colors.muted} />
         <T style="footnote" numberOfLines={1} styleOverride={{ flex: 1, fontSize: 14 }}>{item.name}</T>
         <View style={{ alignItems: 'flex-end' }}>{item.type === 'file' ? <T style="caption2" color="secondary">{formatSize(item.size)}</T> : null}{item.mtime ? <T style="caption2" color="tertiary">{relativeTime(item.mtime)}</T> : null}</View>

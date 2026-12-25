@@ -17,6 +17,8 @@ export const READABLE_MAX = 720;
 export const SIDEBAR_WIDTH = 320;
 /** Width of the Session Details panel shown beside the chat. */
 export const DETAILS_WIDTH = 340;
+/** Files, a file or the terminal beside the chat: half of what the session list leaves, within limits. */
+export const toolPanelWidth = (windowWidth: number) => Math.round(Math.min(620, Math.max(DETAILS_WIDTH, (windowWidth - SIDEBAR_WIDTH) / 2)));
 /** Window width from which Session Details opens beside the chat instead of as a new screen. */
 export const DETAILS_SIDE_MIN = 900;
 /** Width of sheets shown as centred panels on large screens. */

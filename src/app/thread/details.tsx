@@ -4,7 +4,8 @@ import { ScheduleSection } from '../../components/ScheduleSection';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useLocalSearchParams } from 'expo-router';
-import { useApp } from '../../state/app';
+import { useApp, useCatalog } from '../../state/app';
+import { useSession } from '../../state/sessions';
 import { Button, ErrorNotice, Field, Header, IconButton, Row, Screen, Section, T, s } from '../../components/ui';
 import { ModelPicker } from '../../components/ModelPicker';
 import { Skeleton } from '../../components/Loader';
@@ -41,7 +42,7 @@ export default function Details() {
  * next to the chat (`panel`), with a close button instead of back and no screen header chrome.
  */
 export function DetailsPane({ id, panel, onClose }: { id: string; panel?: boolean; onClose?: () => void }) {
-  const { client, sessions, refresh, savedUrl, colors, pinned } = useApp();
+  const { client, refresh, savedUrl, colors } = useApp(); const { pinned } = useCatalog(); const session = useSession(id);
   const menu = useActionMenu(); const dialog = useDialog();
   const [accessOptions, setAccessOptions] = useState<AccessOption[] | null>(null);
   const [accessBusy, setAccessBusy] = useState(false);
@@ -70,7 +71,6 @@ export function DetailsPane({ id, panel, onClose }: { id: string; panel?: boolea
       onPress: () => { void apply(o.value); },
     })) });
   };
-  const session = sessions.find(x => x.sessionId === id);
   const [title, setTitle] = useState(session ? sessionTitle(session) : ''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const [picker, setPicker] = useState(false);
   // Live projections (fresh numbers); fall back to whatever the cached session list carried.
   const [live, setLive] = useState<Values | null>(null);

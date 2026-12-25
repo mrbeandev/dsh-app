@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import Animated, { cancelAnimation, Easing, ReduceMotion, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
+import { useIsFocused } from 'expo-router';
 import { useApp } from '../state/app';
 import { isForeground, onForegroundChange } from '../lib/foregroundState';
 
@@ -12,7 +13,9 @@ import { isForeground, onForegroundChange } from '../lib/foregroundState';
 function useAnimating(still: boolean) {
   const [fg, setFg] = useState(isForeground);
   useEffect(() => onForegroundChange(setFg), []);
-  return !still && fg;
+  // Nor behind another screen (the sessions list under an open chat on a phone).
+  const focused = useIsFocused();
+  return !still && fg && focused;
 }
 
 export type BadgeKind = 'working' | 'input' | 'unseen' | 'none';

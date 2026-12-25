@@ -73,6 +73,13 @@ export function GlassCluster({ children, style }: { children: React.ReactNode; s
  * Compact navigation bar. Controls float as glass capsules over a scroll-edge fade,
  * leaving the content layer untouched (HIG: Materials, Scroll views).
  */
+/** Header of a screen that can also be shown as a panel beside the chat: close and full screen instead of back. */
+export function PaneHeader({ title, subtitle, panel, onClose, onExpand, back, children }: { title: string; subtitle?: string; panel?: boolean; onClose?: () => void; onExpand?: () => void; /** The panel's leading button goes back a step instead of closing. */ back?: boolean; children?: React.ReactNode }) {
+  if (!panel) return <Header title={title} subtitle={subtitle} back>{children}</Header>;
+  return <Header title={title} subtitle={subtitle} leading={<IconButton icon={back ? 'chevron-back' : 'close'} size={18} label={back ? 'Back to files' : `Close ${title}`} onPress={() => onClose?.()} />}>
+    {children}{onExpand ? <IconButton icon="expand-outline" size={18} label="Open full screen" onPress={onExpand} /> : null}
+  </Header>;
+}
 export function Header({ title, subtitle, back = false, large = false, leading, logo, children }: { title: string; subtitle?: string; logo?: React.ReactNode; back?: boolean; compact?: boolean; large?: boolean; leading?: React.ReactNode; children?: React.ReactNode }) {
   // One slim glass bar holding back · title · actions (matches the approved prototype).
   return <View style={s.header}>

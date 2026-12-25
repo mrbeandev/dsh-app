@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ScrollView } from 'react-native';
 import { Loading } from '../components/Loader';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useApp } from '../state/app';
+import { useApp, useCatalog } from '../state/app';
 import { useDialog } from '../components/Dialog';
 import { Button, ErrorNotice, Header, Row, Screen, Section, s } from '../components/ui';
 import { Sheet } from '../components/Sheet';
@@ -27,7 +27,7 @@ const titleCase = (v: string) => v.replace(/[-_]/g, ' ').replace(/\b\w/g, c => c
 type Option = { value: string; isDefault: boolean; name?: string; description?: string; broken?: string };
 
 export default function NewTask() {
-  const { client, refresh, workspaces } = useApp();
+  const { client, refresh } = useApp(); const { workspaces } = useCatalog();
   const dialog = useDialog();
   const params = useLocalSearchParams<{ cwd?: string }>();
   const [cwd, setCwd] = useState(params.cwd ?? ''); const [picker, setPicker] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState('');

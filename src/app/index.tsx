@@ -10,12 +10,14 @@ import type { Session } from '../lib/protocol';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, useIsFocused } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useApp } from '../state/app';
+import { useApp, useCatalog } from '../state/app';
+import { useSessionList } from '../state/sessions';
 import { Button, Empty, ErrorNotice, Header, IconButton, ScrollEdge, SearchField, Screen, T, slop } from '../components/ui';
 import { snippetLine, useContentSearch } from '../lib/useContentSearch';
 import { Glass, GlassTarget, GlassTargetProvider } from '../components/Glass';
 import { sessionTitle, isListedSession } from '../lib/protocol';
 import { errorMessage } from '../lib/harness';
+import { isForeground } from '../lib/foregroundState';
 import { forkErrorMessage, forkSession } from '../lib/fork';
 import { useShortcuts } from '../lib/keyboard';
 import { getZone, moveCursor, navRows, setZone, useZone, type NavRow } from '../lib/listNav';
@@ -57,7 +59,8 @@ export default function Home() {
 /** Workspace tree + sessions. Full screen on phones; the left pane of the split view on tablets. */
 function SessionList({ selectedId, onOpen, onSettings }: { selectedId?: string | null; onOpen?: (sessionId: string) => void; onSettings?: () => void } = {}) {
   const openThread = (id: string, harness?: string | null) => { if (onOpen) onOpen(id); else router.push({ pathname: '/thread/[id]', params: { id, harness: harness ?? undefined } }); };
-  const { colors, sessions, workspaces, archived, pinned, client, status, deviceOffline, savedUrl, loading, refresh, resync, refreshWorkspace, pending } = useApp();
+  const { colors, client, status, deviceOffline, savedUrl, loading, refresh, resync, refreshWorkspace } = useApp();
+  const { workspaces, archived, pinned, pending } = useCatalog(); const sessions = useSessionList(); useMinute();
   const insets = useSafeAreaInsets();
   const target = useRef<View>(null);
   const [query, setQuery] = useState(''); const [refreshing, setRefreshing] = useState(false); const [error, setError] = useState('');
@@ -287,6 +290,12 @@ function SessionList({ selectedId, onOpen, onSettings }: { selectedId?: string |
   </Screen>;
 }
 
+
+/** Re-render once a minute so "5m ago" keeps counting while nothing else changes. */
+function useMinute() {
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => { if (isForeground()) tick(n => n + 1); }, 60_000); return () => clearInterval(t); }, []);
+}
 
 /** Independent workspace actions: bordered compact buttons, with 44pt-wide touch targets. */
 function WorkspaceAction({ icon, label, onPress, disabled }: { icon: React.ComponentProps<typeof Ionicons>['name']; label: string; onPress: () => void; disabled?: boolean }) {

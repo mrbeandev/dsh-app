@@ -3,11 +3,11 @@ import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View
 import { Loading } from '../components/Loader';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import { useApp } from '../state/app';
 import { useDialog } from '../components/Dialog';
-import { Empty, ErrorNotice, Header, IconButton, Screen, T } from '../components/ui';
+import { Empty, ErrorNotice, PaneHeader, IconButton, Screen, T } from '../components/ui';
 import { errorMessage } from '../lib/harness';
 import { openTerminal, type TerminalConnection } from '../lib/terminalStream';
 import * as SecureStore from 'expo-secure-store';
@@ -28,6 +28,10 @@ const FONT_KEY = 'dsh.terminal.fontSize';
 /** Workspace terminal over the official terminal API (create / follow / write / resize / close). */
 export default function Terminal() {
   const { sessionId } = useLocalSearchParams<{ sessionId: string }>();
+  return <TerminalPane sessionId={sessionId} />;
+}
+
+export function TerminalPane({ sessionId, panel, onClose }: { sessionId: string; panel?: boolean; onClose?: () => void }) {
   const { client, colors, status } = useApp();
   const dialog = useDialog();
   const [terms, setTerms] = useState<TermInfo[] | null>(null); const [active, setActive] = useState<string>(''); const [error, setError] = useState('');
@@ -53,8 +57,8 @@ export default function Terminal() {
     client?.call('terminal/close', { agentId: sessionId, id: t.id }).catch(e => { setTerms(before); setActive(t.id); setError(`Couldn’t close ${t.title}: ${errorMessage(e)}`); });
   };
 
-  return <Screen>
-    <Header title="Terminal" back><IconButton icon="add" size={20} label="New terminal" onPress={() => void create()} disabled={!client || status !== 'connected'} /></Header>
+  return <Screen edges={panel ? ['top', 'bottom'] : undefined}>
+    <PaneHeader title="Terminal" panel={panel} onClose={onClose} onExpand={() => { onClose?.(); router.push({ pathname: '/terminal', params: { sessionId } }); }}><IconButton icon="add" size={20} label="New terminal" onPress={() => void create()} disabled={!client || status !== 'connected'} /></PaneHeader>
     {terms && terms.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ paddingHorizontal: 12, gap: 6, paddingBottom: 8 }}>
       {terms.map(t => { const on = t.id === active; return <Pressable key={t.id} accessibilityRole="tab" accessibilityState={{ selected: on }} onPress={() => setActive(t.id)} onLongPress={() => close(t)} style={{ height: 30, flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 10, paddingRight: 4, borderRadius: 8, boxShadow: on ? `inset 0 1px 0 ${colors.rim}` : undefined, backgroundColor: on ? colors.state : 'transparent', borderWidth: StyleSheet.hairlineWidth, borderColor: on ? colors.glassEdge : colors.border }}>
         <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.state === 'running' ? colors.live : colors.tertiary }} />

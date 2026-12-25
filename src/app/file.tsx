@@ -2,10 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { FlatList, Image, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useApp } from '../state/app';
 import { useDialog } from '../components/Dialog';
-import { Empty, Header, IconButton, Screen, T } from '../components/ui';
+import { Empty, PaneHeader, IconButton, Screen, T } from '../components/ui';
 import { Loading } from '../components/Loader';
 import { LiquidProgress } from '../components/LiquidProgress';
 import { PdfViewer, SheetViewer, toBase64 } from '../components/WebViewers';
@@ -38,7 +38,11 @@ function kindOf(name: string): Kind {
  * media from it) until the file changes on the Harness or the copy is deleted.
  */
 export default function FileScreen() {
-  const { sessionId, path, size } = useLocalSearchParams<{ sessionId: string; path: string; size?: string }>();
+  const params = useLocalSearchParams<{ sessionId: string; path: string; size?: string }>();
+  return <FilePane {...params} />;
+}
+
+export function FilePane({ sessionId, path, size, panel, onClose }: { sessionId: string; path: string; size?: string; panel?: boolean; onClose?: () => void }) {
   const { client, colors } = useApp(); const dialog = useDialog();
   const name = path.split('/').pop() ?? path;
   const kind = kindOf(name);
@@ -96,10 +100,10 @@ export default function FileScreen() {
   const imageUri = useMemo(() => (kind === 'image' && content ? `data:${mimeOf(name)};base64,${toBase64(content)}` : ''), [kind, content, name]);
 
   return <Screen>
-    <Header title={name} subtitle={[formatSize(bytes), kind === 'other' ? '' : kind === 'sheet' ? 'Spreadsheet' : kind === 'pdf' ? 'PDF' : kind === 'image' ? 'Image' : kind === 'media' ? (isAudio(name) ? 'Audio' : 'Video') : 'Text'].filter(Boolean).join(' · ')} back>
+    <PaneHeader panel={panel} back onClose={onClose} onExpand={() => router.push({ pathname: '/file', params: { sessionId, path, size } })} title={name} subtitle={[formatSize(bytes), kind === 'other' ? '' : kind === 'sheet' ? 'Spreadsheet' : kind === 'pdf' ? 'PDF' : kind === 'image' ? 'Image' : kind === 'media' ? (isAudio(name) ? 'Audio' : 'Video') : 'Text'].filter(Boolean).join(' · ')}>
       {kind === 'text' ? <IconButton icon={wrap ? 'return-down-back' : 'reorder-four-outline'} size={18} label={wrap ? 'Turn off line wrap' : 'Wrap long lines'} onPress={toggleWrap} /> : null}
       {absolute ? <CopyButton value={absolute} label="Copy file path" /> : null}
-    </Header>
+    </PaneHeader>
     <View style={{ flex: 1 }}>
       {error ? <View style={{ flex: 1, justifyContent: 'center' }}><Empty icon="alert-circle-outline" title="Can’t Preview" detail={error} /></View>
         : kind === 'image' ? (imageUri ? <ScrollView maximumZoomScale={6} minimumZoomScale={1} centerContent contentContainerStyle={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center' }} style={{ backgroundColor: colors.dark ? '#000' : colors.grouped }}>

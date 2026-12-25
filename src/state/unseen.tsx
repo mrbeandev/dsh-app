@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import * as SecureStore from 'expo-secure-store';
 import { useApp } from './app';
+import { useSessionList } from './sessions';
 import { emptyUnseen, markSeen, markUnseen, observeRunning, prune, type UnseenState } from '../lib/unseen';
 
 /**
@@ -14,7 +15,7 @@ const Ctx = createContext<Api>({ unseen: new Set(), setViewing: () => {}, markUn
 const keyFor = (url: string) => `dsh.unseen.${url.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 80)}`;
 
 export function UnseenProvider({ children }: { children: React.ReactNode }) {
-  const { client, savedUrl, sessions, onSessionStatus } = useApp();
+  const { client, savedUrl, onSessionStatus } = useApp(); const sessions = useSessionList();
   const url = client?.connection.url ?? savedUrl;
   const [state, setState] = useState<UnseenState>(emptyUnseen);
   // Pointers read inside event handlers (never during render): which thread is open, list seed.

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, Easing, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useApp } from '../state/app';
+import { useSession } from '../state/sessions';
 import { ModelPicker } from './ModelPicker';
 import { Glass } from './Glass';
 import { T, type } from './ui';
@@ -30,9 +31,9 @@ const DOWN_SLOP = { top: 0, bottom: 8, left: 4, right: 4 };
 const HOLD_MS = 350;
 
 export function ChatComposer({ sessionId, draft, onChange, onSend, onStop, running, busy, disabled, offline = false, imports = [], onImport, onAttachMedia, onRemoveImport, onRetryImport }: { sessionId: string; draft: string; onChange: (v: string) => void; onSend: (mode?: 'queue' | 'steer') => void; onStop: () => void; running: boolean; busy: boolean; disabled: boolean; offline?: boolean; imports?: ImportItem[]; onImport?: (category: ImportCategory) => void; onAttachMedia?: (assets: DocumentPicker.DocumentPickerAsset[]) => void; onRemoveImport?: (id: string) => void; onRetryImport?: (id: string) => void }) {
-  const { colors, sessions, client } = useApp(); const sendMode = useSendMode(); const [picker, setPicker] = useState(false); const [chosen, setChosen] = useState<ModelChoice | null>(null);
+  const { colors, client } = useApp(); const session = useSession(sessionId); const sendMode = useSendMode(); const [picker, setPicker] = useState(false); const [chosen, setChosen] = useState<ModelChoice | null>(null);
   const diagnosticRef = useLayoutDiagnostics('composer.bounds');
-  const selection = sessions.find(s => s.sessionId === sessionId)?.projections?.values.modelSelection as any;
+  const selection = session?.projections?.values.modelSelection as any;
   const active = (selection?.next ?? selection?.lastUsed) as { provider?: string; model?: string; reasoningEffort?: string } | undefined;
   // A new session has no selection until its first turn; it uses the Harness default meanwhile.
   const fallback = useCatalogDefault(client);

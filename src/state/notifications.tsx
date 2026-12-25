@@ -3,7 +3,8 @@ import { AppState, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
 import { router } from 'expo-router';
-import { useApp } from './app';
+import { useApp, useCatalog } from './app';
+import { useSessionList } from './sessions';
 import { CHANNELS, endAlert, requestAlert, shouldDeliver, type Alert, type Kind } from '../lib/notify';
 import { isListedSession, sessionTitle, textContent } from '../lib/protocol';
 import type { HarnessClient } from '../lib/harness';
@@ -55,7 +56,7 @@ export async function lastTurnEnd(client: HarnessClient, sessionId: string): Pro
 }
 
 export function NotificationProvider({ children }: { children: React.ReactNode }) {
-  const { client, sessions, pending } = useApp();
+  const { client } = useApp(); const { pending } = useCatalog(); const sessions = useSessionList();
   const [prefs, setPrefs] = useState<Prefs>(DEFAULTS);
   const [permission, setPermission] = useState<Api['permission']>('undetermined');
   const viewing = useRef<string | undefined>(undefined);

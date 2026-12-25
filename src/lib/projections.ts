@@ -14,10 +14,20 @@ export function applyBaseline(sessions: Session[], baseline: { projections?: Rec
   return sessions.map(s => withValues(s, all[s.sessionId]?.values));
 }
 
+/** Same session after a refresh? Values are compared by reference: a merge keeps the ones already held. */
+function unchanged(a: Session, b: Session) {
+  const { projections: pa, ...ra } = a, { projections: pb, ...rb } = b;
+  const va = pa?.values ?? {}, vb = pb?.values ?? {}; const keys = Object.keys(vb);
+  return keys.length === Object.keys(va).length && keys.every(k => va[k] === vb[k]) && JSON.stringify(ra) === JSON.stringify(rb);
+}
+
 /** session/list refresh: list items carry partial hints only, so keep live values we already have. */
 export function mergeRefreshed(previous: Session[], items: Session[]): Session[] {
   const prev = new Map(previous.map(x => [x.sessionId, x] as const));
-  return items.map(x => withValues(x, prev.get(x.sessionId)?.projections?.values as Values | undefined));
+  return items.map(x => {
+    const old = prev.get(x.sessionId); const next = withValues(x, old?.projections?.values as Values | undefined);
+    return old && unchanged(old, next) ? old : next;
+  });
 }
 
 /**

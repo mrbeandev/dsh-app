@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useApp } from '../state/app';
+import { useApp, useCatalog } from '../state/app';
+import { useSessionList } from '../state/sessions';
 import { useDialog } from './Dialog';
 import { Button, ErrorNotice, IconButton, T } from './ui';
 import { Loading, SkeletonRows } from './Loader';
@@ -16,7 +17,7 @@ type Root = { sessionId: string; path: string; title: string };
  * inside existing workspaces through the file API (see lib/dirBrowse.ts).
  */
 export function FolderBrowser({ initial, confirmLabel, onPick, busy }: { initial?: string; confirmLabel: string; onPick: (path: string) => void; busy?: boolean }) {
-  const { client, colors, sessions, workspaces } = useApp(); const dialog = useDialog();
+  const { client, colors } = useApp(); const { workspaces } = useCatalog(); const sessions = useSessionList(); const dialog = useDialog();
   const [mode, setMode] = useState<DirMode | null>({ kind: 'browse' });
   const [path, setPath] = useState<string | undefined>(initial || undefined);
   const [listing, setListing] = useState<DirListing | null>(null);

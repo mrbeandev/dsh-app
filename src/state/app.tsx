@@ -1,5 +1,6 @@
 import { useForegroundState } from '../lib/foregroundState';
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { sessionStore } from './sessions';
 import { AppState as RNAppState, Platform, useColorScheme } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import * as Network from 'expo-network';
@@ -30,8 +31,11 @@ function outboxDrain(c: HarnessClient, run: () => Promise<void>, opts: { wait?: 
 type ThemeMode = 'system' | 'light' | 'dark';
 export type Colors = SolidGlassColors;
 const noWorkspaceList = new Set<string>();
-type AppState = { flushOutbox: (opts?: { wait?: boolean }) => Promise<void>; client: HarnessClient | null; sessions: Session[]; workspaces: Frame[]; archived: string[]; pinned: string[]; status: string; deviceOffline: boolean; savedUrl: string; loading: boolean; pending: Frame[]; onSessionStatus: (fn: (id: string, running: boolean) => void) => () => void; lastSync: () => number; resync: () => Promise<void>; applyProjections: (sessionId: string, values: Record<string, unknown>) => void; theme: ThemeMode; colors: Colors; connect: (c: Connection) => Promise<void>; disconnect: () => Promise<void>; refresh: () => Promise<void>; refreshWorkspace: (ids: string[]) => Promise<void>; setTheme: (t: ThemeMode) => void; dismiss: (id: string) => void };
+type AppState = { flushOutbox: (opts?: { wait?: boolean }) => Promise<void>; client: HarnessClient | null; status: string; deviceOffline: boolean; savedUrl: string; loading: boolean; onSessionStatus: (fn: (id: string, running: boolean) => void) => () => void; lastSync: () => number; resync: () => Promise<void>; applyProjections: (sessionId: string, values: Record<string, unknown>) => void; theme: ThemeMode; colors: Colors; connect: (c: Connection) => Promise<void>; disconnect: () => Promise<void>; refresh: () => Promise<void>; refreshWorkspace: (ids: string[]) => Promise<void>; setTheme: (t: ThemeMode) => void; dismiss: (id: string) => void };
 const Context = createContext<AppState | null>(null);
+/** Kept apart from AppState: these change while agents work, and nearly every component reads AppState for its colours. */
+type Catalog = { workspaces: Frame[]; archived: string[]; pinned: string[]; pending: Frame[] };
+const CatalogContext = createContext<Catalog>({ workspaces: [], archived: [], pinned: [], pending: [] });
 const credentials = { read: async () => Platform.OS === 'web' ? null : SecureStore.getItemAsync('dsh.connection'), save: async (c: Connection) => { if (Platform.OS !== 'web') await SecureStore.setItemAsync('dsh.connection', JSON.stringify(c)); }, clear: async () => { if (Platform.OS !== 'web') await SecureStore.deleteItemAsync('dsh.connection'); } };
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [deviceOffline, setDeviceOffline] = useState(false);
@@ -44,19 +48,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // so busy streams don't re-render the whole app.
   const lastSyncAt = useRef(0);
   const lastSync = useCallback(() => lastSyncAt.current, []);
-  const [sessions, setSessions] = useForegroundState<Session[]>([]); const [workspaces, setWorkspaces] = useForegroundState<Frame[]>([]);
+  const setSessions = sessionStore.set; const [workspaces, setWorkspaces] = useForegroundState<Frame[]>([]);
   const [archived, setArchived] = useState<string[]>([]); const [pinned, setPinned] = useState<string[]>([]);
   const [status, setStatus] = useState('disconnected'); const [savedUrl, setSavedUrl] = useState(''); const [loading, setLoading] = useState(true);
   const [pending, setPending] = useForegroundState<Frame[]>([]); const [theme, setTheme] = useState<ThemeMode>('system'); const system = useColorScheme();
   const catalog = useRef<{ sessions: Session[]; workspaces: Frame[] }>({ sessions: [], workspaces: [] });
   const refreshFlight = useRef<Promise<void> | null>(null);
   // Live projection frames arrive many times a second while an agent works; serialising the whole
-  // catalog to SQLite on each one blocked the JS thread. Coalesce writes into one per second.
+  // catalog to SQLite on each one blocked the JS thread. Write at most every 10 s, and on leaving the app.
   const persistTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const persistNow = useCallback(() => {
+    if (!persistTimer.current) return;
+    clearTimeout(persistTimer.current); persistTimer.current = undefined;
+    const c = current.current; if (c) void writeCatalog({ url: c.connection.url, ...catalog.current, savedAt: Date.now() }).catch(() => {});
+  }, []);
+  // A crash loses at most ten seconds of cached list details, which the next connection reloads anyway.
+  useEffect(() => { const sub = RNAppState.addEventListener('change', st => { if (st !== 'active') persistNow(); }); return () => sub.remove(); }, [persistNow]);
   const persist = useCallback(() => {
     if (persistTimer.current) return;
-    persistTimer.current = setTimeout(() => { persistTimer.current = undefined; const c = current.current; if (c) void writeCatalog({ url: c.connection.url, ...catalog.current, savedAt: Date.now() }).catch(() => {}); }, 1000);
-  }, []);
+    persistTimer.current = setTimeout(persistNow, 10_000);
+  }, [persistNow]);
   const refresh = useCallback(async () => {
     const c = current.current; if (!c || offlineRef.current) return;
     if (refreshFlight.current) return refreshFlight.current;
@@ -117,7 +128,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // Baseline: { projections: { [sessionId]: { asOfSeq, values } } } — merge the inner `values`.
       // (Spreading the whole entry put every key under values.values, so the queue never showed.)
       if (frame.type === 'baseline') { catalog.current.sessions = applyBaseline(catalog.current.sessions, frame.value); setSessions(catalog.current.sessions); persist(); }
-      if (frame.type === 'projection') { const changed = projectionChanges(frame as never); catalog.current.sessions = catalog.current.sessions.map(s => s.sessionId === frame.sessionId ? withValues(s, changed) : s); setSessions(catalog.current.sessions); persist(); }
+      if (frame.type === 'projection') { const changed = projectionChanges(frame as never); catalog.current.sessions = catalog.current.sessions.map(s => s.sessionId === frame.sessionId ? withValues(s, changed) : s); setSessions(catalog.current.sessions, true); persist(); }
     });
     next.follow('workspace/follow', {}, frame => {
       // Official workspace/follow frames: baseline { items, archivedSessionIds, pinnedSessionIds } then increments.
@@ -132,7 +143,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     next.connectStreams(); await refresh();
   }, [refresh, persist, flushOutbox, setPending, setSessions, setWorkspaces]);
-  const disconnect = async () => { current.current?.disconnect(); current.current = null; setClient(null); setSessions([]); setWorkspaces([]); setArchived([]); setPinned([]); setPending([]); setStatus('disconnected'); await credentials.clear(); };
+  const disconnect = useCallback(async () => { current.current?.disconnect(); current.current = null; setClient(null); setSessions([]); setWorkspaces([]); setArchived([]); setPinned([]); setPending([]); setStatus('disconnected'); await credentials.clear(); }, [setPending, setSessions, setWorkspaces]);
   /** Merge authoritative projection values for one session (e.g. from its follow snapshot). */
   const applyProjections = useCallback((sessionId: string, values: Record<string, unknown>) => {
     if (!values || !Object.keys(values).length) return;
@@ -178,7 +189,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const sub = RNAppState.addEventListener('change', s => { if (s === 'active') tick(); });
     return () => { clearInterval(t); sub.remove(); };
   }, [resync, flushOutbox]);
-  const refreshWorkspace = async (ids: string[]) => { if (!current.current) throw new Error('Connect Harness to refresh this workspace.'); await clearWorkspaceHistory(current.current.connection.url, ids); await refresh(); };
+  const refreshWorkspace = useCallback(async (ids: string[]) => { if (!current.current) throw new Error('Connect Harness to refresh this workspace.'); await clearWorkspaceHistory(current.current.connection.url, ids); await refresh(); }, [refresh]);
   useEffect(() => { let active = true; void credentials.read().then(async value => {
     if (!active || !value) return; const c = JSON.parse(value); setSavedUrl(c.url);
     const cached = await readCatalog(c.url).catch(() => null);
@@ -187,6 +198,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (network && deviceIsOffline(network)) { offlineRef.current = true; setDeviceOffline(true); setStatus('offline'); }
     else if (active) await connect(c);
   }).catch(() => setStatus('offline')).finally(() => { if (active) setLoading(false); }); return () => { active = false; current.current?.disconnect(); }; }, [connect, setSessions, setWorkspaces]);
-  return <Context.Provider value={{ onSessionStatus, lastSync, resync, flushOutbox, applyProjections, client, sessions, workspaces, archived, pinned, status: deviceOffline ? 'offline' : status, deviceOffline, savedUrl, loading, pending, theme, colors: (theme === 'system' ? system === 'dark' : theme === 'dark') ? dark : light, connect, disconnect, refresh, refreshWorkspace, setTheme, dismiss: id => setPending(p => p.filter(x => x.eventId !== id)) }}>{children}</Context.Provider>;
+  const dismiss = useCallback((id: string) => setPending(p => p.filter(x => x.eventId !== id)), [setPending]);
+  const colors = (theme === 'system' ? system === 'dark' : theme === 'dark') ? dark : light; const shownStatus = deviceOffline ? 'offline' : status;
+  const value = useMemo<AppState>(() => ({ onSessionStatus, lastSync, resync, flushOutbox, applyProjections, client, status: shownStatus, deviceOffline, savedUrl, loading, theme, colors, connect, disconnect, refresh, refreshWorkspace, setTheme, dismiss }),
+    [onSessionStatus, lastSync, resync, flushOutbox, applyProjections, client, shownStatus, deviceOffline, savedUrl, loading, theme, colors, connect, disconnect, refresh, refreshWorkspace, dismiss]);
+  const live = useMemo(() => ({ workspaces, archived, pinned, pending }), [workspaces, archived, pinned, pending]);
+  return <Context.Provider value={value}><CatalogContext.Provider value={live}>{children}</CatalogContext.Provider></Context.Provider>;
 }
 export function useApp() { const value = useContext(Context); if (!value) throw new Error('AppProvider missing'); return value; }
+/** Workspaces, archived and pinned ids, and open agent requests. Sessions: see ./sessions. */
+export const useCatalog = () => useContext(CatalogContext);

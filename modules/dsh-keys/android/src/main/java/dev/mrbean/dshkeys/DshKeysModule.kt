@@ -15,6 +15,8 @@ import android.view.ViewTreeObserver
 import android.view.Window
 import android.webkit.WebView
 import android.widget.EditText
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.interfaces.ExtraWindowEventListener
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
@@ -41,14 +43,27 @@ class DshKeysModule : Module() {
   }
   private val focusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, now -> if (now == null) main.post { holdFocus() } }
 
+  /**
+   * Popups (React Native modals) are separate windows. Android's Dialog closes itself when Escape goes down,
+   * without telling JS, which then still believes the popup is open and can never show it again. Swallow the
+   * press; React Native's own listener asks JS to close the popup on release.
+   */
+  private val popups = object : ExtraWindowEventListener {
+    override fun onExtraWindowCreate(window: Window) {
+      val callback = window.callback ?: return
+      window.callback = KeyCallback(callback) { it.keyCode == KeyEvent.KEYCODE_ESCAPE && it.action == KeyEvent.ACTION_DOWN }
+    }
+    override fun onExtraWindowDestroy(window: Window) = Unit
+  }
+
   override fun definition() = ModuleDefinition {
     Name("DshKeys")
     Events("key", "keyboard")
     Function("setKeys") { keys: Map<String, String> -> claims = keys }
     Function("isConnected") { hasKeyboard() }
-    OnCreate { inputManager?.registerInputDeviceListener(devices, main); main.post { attach(); refresh() } }
+    OnCreate { (appContext.reactContext as? ReactContext)?.addExtraWindowEventListener(popups); inputManager?.registerInputDeviceListener(devices, main); main.post { attach(); refresh() } }
     OnActivityEntersForeground { main.post { attach(); refresh() } }
-    OnDestroy { inputManager?.unregisterInputDeviceListener(devices) }
+    OnDestroy { (appContext.reactContext as? ReactContext)?.removeExtraWindowEventListener(popups); inputManager?.unregisterInputDeviceListener(devices) }
   }
 
   private fun hasKeyboard() = InputDevice.getDeviceIds().any { id ->

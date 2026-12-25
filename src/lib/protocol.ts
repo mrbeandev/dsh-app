@@ -179,17 +179,34 @@ function applyWorkflowEvent(runs: Map<string, WorkflowRun>, tools: Map<string, E
 }
 
 export function buildTranscript(events: readonly WireEvent[]): TranscriptRow[] {
-  const rows: TranscriptRow[] = [];
-  const tools = new Map<string, Extract<TranscriptRow, { kind: 'tool' }>>();
-  const compactions = new Map<string, Extract<TranscriptRow, { kind: 'compaction' }>>();
-  const approvals = new Map<string, Extract<TranscriptRow, { kind: 'tool' }>>();
-  const workflows = new Map<string, WorkflowRun>();
-  let lastSystem = '';
+  return new TranscriptBuilder().add(events).snapshot();
+}
+
+/** Turns events into rows, one batch after another. Later events update earlier rows (a tool's result, a compaction's end). */
+export class TranscriptBuilder {
+  private rows: TranscriptRow[] = [];
+  private tools = new Map<string, Extract<TranscriptRow, { kind: 'tool' }>>();
+  private compactions = new Map<string, Extract<TranscriptRow, { kind: 'compaction' }>>();
+  private approvals = new Map<string, Extract<TranscriptRow, { kind: 'tool' }>>();
+  private workflows = new Map<string, WorkflowRun>();
+  private lastSystem = '';
+  /** Copies already handed out. A row that changes afterwards gets a new copy, never an edit of the old one. */
+  private copies = new Map<TranscriptRow, TranscriptRow>();
+  private changed(row: TranscriptRow | undefined) { if (row) this.copies.delete(row); }
+  snapshot(): TranscriptRow[] {
+    return this.rows.map(row => {
+      let copy = this.copies.get(row);
+      if (!copy) { copy = row.kind === 'tool' && row.workflow ? { ...row, workflow: { ...row.workflow, members: row.workflow.members.map(m => ({ ...m })) } } : { ...row }; this.copies.set(row, copy); }
+      return copy;
+    });
+  }
+  add(events: readonly WireEvent[]): this {
+  const { rows, tools, compactions, approvals, workflows } = this;
   for (const event of events) {
     const d = event.data ?? {};
     const id = String(event.seq);
     if (HIDDEN.has(event.type)) continue;
-    if (event.type.startsWith('tool-workflow/')) { applyWorkflowEvent(workflows, tools, event); continue; }
+    if (event.type.startsWith('tool-workflow/')) { applyWorkflowEvent(workflows, tools, event); for (const row of tools.values()) if (row.workflow) this.changed(row); continue; }
     switch (event.type) {
       case 'user/message':
       case 'message/user': {
@@ -203,7 +220,7 @@ export function buildTranscript(events: readonly WireEvent[]): TranscriptRow[] {
         if (source.kind === 'compact-checkpoint') {
           // The replacement message carries the summary; show it on the compaction row instead of a duplicate.
           const latest = [...compactions.values()].pop();
-          if (latest) latest.summary ||= text; else rows.push({ id, kind: 'compaction', state: 'done', summary: text });
+          if (latest) { latest.summary ||= text; this.changed(latest); } else rows.push({ id, kind: 'compaction', state: 'done', summary: text });
           break;
         }
         const row = contextRow(event.seq, source, text); if (row) rows.push((d as any).__lite && row.kind === 'context' ? { ...row, lite: true } : row);
@@ -213,7 +230,7 @@ export function buildTranscript(events: readonly WireEvent[]): TranscriptRow[] {
         const text = textContent((d.message as any)?.content);
         // The web chat omits the system prompt; we keep one quiet collapsible row when it changes.
         if ((d as any).__lite) { rows.push({ id, kind: 'system', text: '', lite: true, bytes: Number((d as any).__lite.bytes) || 0 }); break; }
-        if (text && text !== lastSystem) { lastSystem = text; rows.push({ id, kind: 'system', text }); }
+        if (text && text !== this.lastSystem) { this.lastSystem = text; rows.push({ id, kind: 'system', text }); }
         break;
       }
       case 'developer/message': {
@@ -247,20 +264,20 @@ export function buildTranscript(events: readonly WireEvent[]): TranscriptRow[] {
         const err = d.error as any;
         const row = tools.get(callId);
         const images = imagesOf(message?.content);
-        if (row) { row.result = result; row.isError = !!message?.isError; row.errorReason = err?.reason; row.pending = false; row.resultSeq = event.seq; if (images.length) row.images = images; if ((d as any).__lite) row.lite = true; }
+        if (row) { this.changed(row); row.result = result; row.isError = !!message?.isError; row.errorReason = err?.reason; row.pending = false; row.resultSeq = event.seq; if (images.length) row.images = images; if ((d as any).__lite) row.lite = true; }
         else rows.push({ id, kind: 'tool', callId: callId || id, name: 'Tool result', args: '', result, isError: !!message?.isError, errorReason: err?.reason, pending: false });
         break;
       }
       case 'approval/asked': {
         // Approval state is shown on the tool row it guards (like the Web chat), not as its own row.
         const row = tools.get(String(d.callId ?? '')) ?? [...tools.values()].reverse().find(r => r.name === d.toolName && r.pending);
-        if (row) { row.approval = 'asked'; approvals.set(String(d.id), row); }
+        if (row) { this.changed(row); row.approval = 'asked'; approvals.set(String(d.id), row); }
         break;
       }
       case 'approval/decided': {
         const row = approvals.get(String(d.id));
         const o = typeof d.outcome === 'string' ? d.outcome : String((d.outcome as any)?.kind ?? '');
-        if (row) row.approval = /allow|approve|accept/i.test(o) ? 'allowed' : /reject|deny/i.test(o) ? 'denied' : 'cancelled';
+        if (row) { this.changed(row); row.approval = /allow|approve|accept/i.test(o) ? 'allowed' : /reject|deny/i.test(o) ? 'denied' : 'cancelled'; }
         break;
       }
       case 'compaction/start': {
@@ -271,13 +288,13 @@ export function buildTranscript(events: readonly WireEvent[]): TranscriptRow[] {
       case 'compaction/summary': {
         const row = compactions.get(String(d.compactionId ?? ''));
         const summary = textContent(d.summary);
-        if (row) { row.summary = summary; row.tokens = Number(d.shadowedTokenCount) || undefined; }
+        if (row) { this.changed(row); row.summary = summary; row.tokens = Number(d.shadowedTokenCount) || undefined; }
         else rows.push({ id, kind: 'compaction', state: 'done', summary, tokens: Number(d.shadowedTokenCount) || undefined });
         break;
       }
       case 'compaction/end': {
         const row = compactions.get(String(d.compactionId ?? ''));
-        if (row) { (row as any).state = d.error ? 'failed' : 'done'; if (d.error) row.error = String(d.error); }
+        if (row) { this.changed(row); (row as any).state = d.error ? 'failed' : 'done'; if (d.error) row.error = String(d.error); }
         break;
       }
       case 'turn/end': {
@@ -319,7 +336,8 @@ export function buildTranscript(events: readonly WireEvent[]): TranscriptRow[] {
         break;
     }
   }
-  return rows;
+  return this;
+  }
 }
 
 /** @deprecated kept for tests; prefer buildTranscript. */
@@ -376,7 +394,12 @@ export function foldTurns(events: readonly WireEvent[], rows: TranscriptRow[]): 
     }
   }
   if (!turns.length) return rows;
-  const turnOf = (seq: number) => { for (let i = turns.length - 1; i >= 0; i--) if (seq >= turns[i].start) return turns[i].end === undefined || seq <= turns[i].end! ? i : -1; return -1; };
+  // Turns are in order, so the last one starting at or before `seq` is found by halving.
+  const turnOf = (seq: number) => {
+    let lo = 0, hi = turns.length - 1, at = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (turns[mid].start <= seq) { at = mid; lo = mid + 1; } else hi = mid - 1; }
+    return at >= 0 && (turns[at].end === undefined || seq <= turns[at].end!) ? at : -1;
+  };
   const out: TranscriptRow[] = [];
   let i = 0;
   while (i < rows.length) {

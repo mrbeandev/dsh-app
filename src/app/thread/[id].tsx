@@ -1,6 +1,6 @@
 import { useForegroundState } from '../../lib/foregroundState';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, AppState, Easing, FlatList, Keyboard, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Animated, AppState, BackHandler, Easing, FlatList, Keyboard, Platform, Pressable, StyleSheet, View } from 'react-native';
 // Frame-by-frame keyboard tracking: the composer follows the keyboard down when it hides, instead of
 // staying mid-screen over a blank area until the window finishes resizing.
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -20,7 +20,10 @@ import { useLocalSearchParams, router, useFocusEffect, useIsFocused } from 'expo
 import { cacheEpoch, readHistory, writeHistory, type CachedHistory } from '../../lib/cache';
 import { useSessionGeneration } from '../../lib/sessionReset';
 import { randomUUID } from 'expo-crypto';
-import { useApp } from '../../state/app';
+import { useApp, useCatalog } from '../../state/app';
+import { getSessions, useSession } from '../../state/sessions';
+import { createStore, useStore, type Store } from '../../lib/store';
+import { createTranscript, splitMarkdown } from '../../lib/transcript';
 import { Empty, ErrorNotice, Header, IconButton, ScrollEdge, Screen, T } from '../../components/ui';
 import { ChatRow } from '../../components/ChatRows';
 import { ChatComposer } from '../../components/ChatComposer';
@@ -35,8 +38,11 @@ import { useNotifications } from '../../state/notifications';
 import { useUnseen } from '../../state/unseen';
 import { ChatScrollContext } from '../../components/chatScroll';
 import { SwipeBack } from '../../components/SwipeBack';
-import { DETAILS_SIDE_MIN, DETAILS_WIDTH, readable, setSplitSelection, useLayout, useSplitPane } from '../../lib/layout';
+import { DETAILS_SIDE_MIN, DETAILS_WIDTH, readable, toolPanelWidth, setSplitSelection, useLayout, useSplitPane } from '../../lib/layout';
 import { DetailsPane } from './details';
+import { FilesPane } from '../files';
+import { FilePane } from '../file';
+import { TerminalPane } from '../terminal';
 import { GestureDetector } from 'react-native-gesture-handler';
 import { errorMessage, isTransportError } from '../../lib/harness';
 import { Frame, buildTranscript, foldTurns, sessionTitle, WireEvent, type TranscriptRow } from '../../lib/protocol';
@@ -73,12 +79,20 @@ export default function Thread() {
   return <ChatPane id={id} harness={harness} />;
 }
 
+type SidePanel = { kind: 'details' } | { kind: 'terminal' } | { kind: 'files'; key: number; dir?: string; focus?: string; file?: { path: string; size?: string } };
+/** The reply as it's being written. Finished paragraphs are memoised; only the last one is parsed again. */
+function LiveReply({ text }: { text: Store<string> }) {
+  const parts = splitMarkdown(useStore(text));
+  return <View style={{ marginTop: 12 }}><View style={{ marginBottom: 4 }}><T style="caption2" color="secondary">Assistant · working</T></View>{parts.map((p, i) => <MessageMarkdown key={i} text={p} />)}</View>;
+}
+
 /** The chat for one session. Rendered by the /thread/[id] route on phones and in the right pane of the split view on tablets. */
 export function ChatPane({ id, harness }: { id: string; harness?: string }) {
   const pane = useSplitPane(); const embedded = !!pane?.embedded; const { wide, width: winW } = useLayout();
   // Wide windows: Session Details opens as a panel beside the chat instead of a new screen.
-  const detailsBeside = winW >= DETAILS_SIDE_MIN; const [detailsOpen, setDetailsOpen] = useState(false);
-  const { client, colors, sessions, savedUrl, pending, refresh, status, deviceOffline } = useApp();
+  // Files, files' contents and the terminal do the same.
+  const detailsBeside = winW >= DETAILS_SIDE_MIN; const [side, setSide] = useState<SidePanel | null>(null); const detailsOpen = side?.kind === 'details';
+  const { client, colors, savedUrl, refresh, status, deviceOffline } = useApp(); const { pending } = useCatalog();
   const harnessUrl = harness ?? client?.connection.url ?? savedUrl;
   useFocusEffect(useCallback(() => { if (id && harnessUrl) void rememberSession(harnessUrl, id); }, [id, harnessUrl]));
   // Unsent text survives leaving the chat or closing the app; it's cleared only once Send/Steer succeeds.
@@ -121,18 +135,20 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
   }), []);
   const atBottom = useRef(true); const userScrolled = useRef(false); const [jumpVisible, setJumpVisible] = useState(false); const jumpShown = useRef(false);
   // Live frames keep arriving in the background; don't re-render then (see foregroundState).
-  const [records, setRecords] = useForegroundState<WireEvent[]>([]); const [live, setLive] = useForegroundState('');
+  const [records, setRecords] = useForegroundState<WireEvent[]>([]);
+  // The reply being written has its own store: only LiveReply re-renders as text arrives, not the whole chat.
+  const [liveText] = useState(() => createStore('')); const hasLive = useStore(liveText, t => t !== '');
   const [sending, setSending] = useState<{ key: string; text: string; mode: 'queue' | 'steer'; progress?: number; bytes?: number }[]>([]);
   const [error, setError] = useState(''); const [running, setRunning] = useState(false); const [cursor, setCursor] = useState(-1); const [hasMore, setHasMore] = useState(false);
   const list = useRef<FlatList>(null); const target = useRef<View>(null); const liveChunks = useRef<Map<number, Frame>>(new Map());
   const attempt = useRef<{ id: string; next: number; valid: boolean }>({ id: '', next: 0, valid: false });
   const { applyProjections, flushOutbox } = useApp();
-  const session = sessions.find(x => x.sessionId === id);
+  const session = useSession(id);
   const notify = useNotifications();
   const { setViewing: setSeenViewing } = useUnseen();
   useEffect(() => { notify.setViewing(id); setSeenViewing(id); return () => { notify.setViewing(undefined); setSeenViewing(undefined); }; }, [notify, setSeenViewing, id]);
   // Subagent threads need the subagent address form; a plain session address is refused for them.
-  const parentSession = session?.parentSessionId ? sessions.find(x => x.sessionId === session.parentSessionId) : undefined;
+  const parentSession = useSession(session?.parentSessionId);
   // Derived subagent info, computed inside one memo so the compiler knows `session` isn't mutated.
   const sub = useMemo(() => ({
     address: stableAddress(historyAddress(session, id, parentSession)),
@@ -155,7 +171,18 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
       setRecords([]); setCursor(-1); setHasMore(false); setHistoryState('loading');
     }
     let saveTimer: ReturnType<typeof setTimeout> | undefined;
-    const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => { void writeHistory(harnessUrl, id, { ...history.current, savedAt: Date.now() }, epoch, generation).catch(() => {}); }, 400); };
+    const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => { void writeHistory(harnessUrl, id, { ...history.current, savedAt: Date.now() }, epoch, generation).catch(() => {}); }, 2000); };
+    // Live frames arrive many times a second: collect them and update the screen (and the phone's DB) in batches.
+    // New rows and the end of the text they replace go in one update, so nothing flickers.
+    let showTimer: ReturnType<typeof setTimeout> | undefined; let newRecords = false;
+    const show = () => {
+      clearTimeout(showTimer); showTimer = undefined;
+      if (newRecords) { newRecords = false; setRecords(history.current.records); }
+      liveText.set(streamText([...liveChunks.current.values()]));
+    };
+    const showSoon = () => { showTimer ??= setTimeout(show, 90); };
+    let bodies: WireEvent[] = []; let storeTimer: ReturnType<typeof setTimeout> | undefined;
+    const store = () => { clearTimeout(storeTimer); storeTimer = undefined; if (bodies.length) { void putEvents(harnessUrl, id, bodies, {}, epoch).catch(() => {}); bodies = []; } };
     const openedAt = Date.now(); diagnostic('chat.open', { phase: 'start', reset });
     if (!reset) void readHistory(harnessUrl, id).then(cached => { diagnostic('chat.open', { phase: 'cache', durationMs: Date.now() - openedAt, count: cached?.records.length ?? 0 }); if (active && !receivedLive && cached) { cached = { ...cached, records: cached.records.map(liteEvent) }; history.current = cached; setRecords(cached.records); setCursor(cached.cursor); setHasMore(cached.hasMore); setHistoryState('cached'); } else if (active && !receivedLive && (!client || client.connection.url !== harnessUrl)) setHistoryState('cached'); }).catch(() => { if (active && !receivedLive) setHistoryState('cached'); });
     liveChunks.current.clear();
@@ -218,36 +245,37 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
             setRecords(merged); setHasMore(page.hasMore);
           }).catch(() => {}).then(() => backfill(client, harnessUrl, id, address, frame.cursor, signal)).catch(() => {});
         }
-        liveChunks.current.clear(); setLive('');
+        liveChunks.current.clear();
         const active = frame.assistantStream?.activeAttempt;
         const chunks = expandStream(active?.stream);
         attempt.current = { id: active?.attemptId ?? '', next: active?.nextIndex ?? 0, valid: !!active && chunks.length === active.nextIndex };
         for (let i = 0; i < chunks.length; i++) liveChunks.current.set(i, chunks[i]);
-        setLive(streamText([...liveChunks.current.values()]));
+        show();
       }
       if (frame.type === 'event') {
         const full = frame.event as WireEvent;
-        void putEvents(harnessUrl, id, [full], {}, epoch).catch(() => {});
+        bodies.push(full); storeTimer ??= setTimeout(store, 400);
         const event = liteEvent(full);
-        if (!history.current.records.some(x => x.seq === event.seq)) history.current.records = [...history.current.records, event]; save();
-        setRecords(p => p.some(x => x.seq === event.seq) ? p : [...p, event]);
+        const known = history.current.records;
+        if (!known.length || known[known.length - 1].seq < event.seq || !known.some(x => x.seq === event.seq)) { history.current.records = [...known, event]; newRecords = true; save(); showSoon(); }
         if (event.type === 'turn/start') setRunning(true);
         if (event.type === 'turn/end') { setRunning(false); void refresh().catch(() => {}); }
-        if (['assistant/message', 'assistant/attempt'].includes(event.type)) { setLive(''); liveChunks.current.clear(); }
+        if (['assistant/message', 'assistant/attempt'].includes(event.type)) { liveChunks.current.clear(); showSoon(); }
       }
       if (frame.type === 'assistant-stream') {
         const f = frame.frame;
-        if (f.type === 'start') { attempt.current = { id: f.attemptId, next: 0, valid: true }; liveChunks.current.clear(); setLive(''); }
+        if (f.type === 'start') { attempt.current = { id: f.attemptId, next: 0, valid: true }; liveChunks.current.clear(); showSoon(); }
         if (f.type === 'chunk' && attempt.current.valid) {
-          if (f.attemptId !== attempt.current.id || f.index !== attempt.current.next) { attempt.current.valid = false; liveChunks.current.clear(); setLive(''); return; }
-          attempt.current.next++; liveChunks.current.set(f.index, f.chunk); setLive(streamText([...liveChunks.current.values()]));
+          if (f.attemptId !== attempt.current.id || f.index !== attempt.current.next) { attempt.current.valid = false; liveChunks.current.clear(); showSoon(); return; }
+          attempt.current.next++; liveChunks.current.set(f.index, f.chunk); showSoon();
         }
-        if (f.type === 'end' && f.outcome?.kind === 'abandoned') { attempt.current.valid = false; liveChunks.current.clear(); setLive(''); }
+        if (f.type === 'end' && f.outcome?.kind === 'abandoned') { attempt.current.valid = false; liveChunks.current.clear(); showSoon(); }
       }
     });
-    return () => { active = false; sync.abort(); stop(); clearTimeout(saveTimer); if (receivedLive) void writeHistory(harnessUrl, id, { ...history.current, savedAt: Date.now() }, epoch, generation).catch(() => {}); };
-  }, [client, id, harnessUrl, refresh, address, applyProjections, generation, setLive, setRecords]));
-  const rows = useMemo(() => foldTurns(records, buildTranscript(records)), [records]);
+    return () => { active = false; sync.abort(); stop(); if (showTimer) show(); store(); clearTimeout(saveTimer); if (receivedLive) void writeHistory(harnessUrl, id, { ...history.current, savedAt: Date.now() }, epoch, generation).catch(() => {}); };
+  }, [client, id, harnessUrl, refresh, address, applyProjections, generation, liveText, setRecords]));
+  const [transcript] = useState(createTranscript);
+  const rows = useMemo(() => transcript(records), [records, transcript]);
   // Expanding a lite step loads its full events: phone DB first, the Harness once if never stored.
   const steps = useMemo(() => ({ sessionId: id, load: (from: number, to: number) => turnEvents(client, harnessUrl, id, address, cursor, from, to) }), [client, harnessUrl, id, address, cursor]);
   // Inverted list: index 0 renders at the bottom, so the chat opens on the latest message with no scroll jump.
@@ -264,7 +292,7 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
     list.current?.scrollToOffset({ offset: 0, animated });
   }, []);
   const lastRow = rows[rows.length - 1];
-  const activity = `${rows.length}:${lastRow?.id}:${lastRow?.kind === 'tool' ? (lastRow.pending ? 0 : 1) : ''}:${live.length > 0 ? 1 : 0}:${pending.length}`;
+  const activity = `${rows.length}:${lastRow?.id}:${lastRow?.kind === 'tool' ? (lastRow.pending ? 0 : 1) : ''}:${hasLive ? 1 : 0}:${pending.length}`;
   const lastActivity = useRef('');
   useEffect(() => {
     if (lastActivity.current === activity) return;
@@ -305,12 +333,13 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
           isDir = entry.type === 'directory';
         } catch { /* offline or not listable: fall back to opening the folder */ }
       } else isDir = !target.path;
+      if (detailsBeside) { setSide({ kind: 'files', key: Date.now(), dir: isDir ? target.path : dir, focus: isDir ? undefined : name, file: isDir || !client ? undefined : { path: target.path } }); return; }
       if (isDir) { router.push({ pathname: '/files', params: { sessionId: id, root: session?.cwd, dir: target.path } }); return; }
       router.push({ pathname: '/files', params: { sessionId: id, root: session?.cwd, dir, focus: name } });
       if (client) router.push({ pathname: '/file', params: { sessionId: id, path: target.path } });
     })();
     return true;
-  }, [client, id, session?.cwd, dialog]);
+  }, [client, id, session?.cwd, dialog, detailsBeside]);
   // Long-press on an AI reply: copy just the answer, or the whole turn (thinking + every tool call with
   // input/output), or open the text in a selectable view to copy only part of it.
   const [selectText, setSelectText] = useState<string | null>(null);
@@ -334,7 +363,7 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
     const fork = async () => {
       if (!client || forkSeq === undefined) return;
       try {
-        const forked = await forkSession(client, { sessionId: id, atSeq: forkSeq, title: session ? sessionTitle(session) : undefined, taken: sessions.map(sessionTitle) });
+        const forked = await forkSession(client, { sessionId: id, atSeq: forkSeq, title: session ? sessionTitle(session) : undefined, taken: getSessions().map(sessionTitle) });
         if (pane) pane.select(forked); else router.replace({ pathname: '/thread/[id]', params: { id: forked, harness: harnessUrl } });
         void refresh().catch(() => {});
       } catch (e) { await dialog.alert('Couldn’t Fork', forkErrorMessage(e), 'danger'); }
@@ -345,7 +374,12 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
       ...(forkSeq !== undefined ? [{ label: 'Fork from Here', icon: 'git-branch-outline' as const, detail: 'New session with the conversation up to this reply', onPress: () => { void fork(); } }] : []),
       ...(turn ? [{ label: 'Copy with Tool Calls', icon: 'list-outline' as const, detail: `Thinking, ${turn.tools} tool call${turn.tools === 1 ? '' : 's'} with inputs and outputs, and the reply`, onPress: () => { void copyAll(); } }] : []),
     ] });
-  }, [menu, dialog, rows, steps, records, client, id, isSubagent, session, sessions, refresh, pane, harnessUrl]);
+  }, [menu, dialog, rows, steps, records, client, id, isSubagent, session, refresh, pane, harnessUrl]);
+  // Rows get handlers that never change, so a new event doesn't re-render every row on screen.
+  const menus = useRef({ user: messageMenu, reply: replyMenu });
+  useEffect(() => { menus.current = { user: messageMenu, reply: replyMenu }; });
+  const onUserAction = useCallback((row: { id: string; text: string }) => menus.current.user(row), []);
+  const onReplyAction = useCallback((row: Extract<TranscriptRow, { kind: 'assistant' }>) => menus.current.reply(row), []);
   // Optimistic send (Web UI parity): the draft clears and a "Sending…" bubble appears immediately; on
   // a slow tunnel the request can take seconds. A failure removes the bubble and restores the draft.
   const imports = useImports(client, id, setError, harnessUrl);
@@ -550,6 +584,20 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
   const subtitle = [workspace, status === 'connected' ? (working ? 'Working…' : undefined) : 'Offline'].filter(Boolean).join(' · ');
   const toLatest = () => scrollToBottom();
   const goBack = useCallback(() => { if (embedded) return; if (router.canGoBack()) router.back(); else router.replace('/'); }, [embedded]);
+  // Back (or Esc) with a panel open beside the chat: close the file, then go up a folder, then close the panel.
+  const filesBack = useRef<() => boolean>(null); const panelBack = useRef<() => boolean>(() => false);
+  useEffect(() => { panelBack.current = () => {
+    if (!side || !detailsBeside) return false;
+    if (side.kind === 'files' && side.file) setSide({ ...side, file: undefined });
+    else if (!(side.kind === 'files' && filesBack.current?.())) setSide(null);
+    return true;
+  }; });
+  const paneFocused = useIsFocused();
+  useEffect(() => {
+    if (!paneFocused) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => panelBack.current());
+    return () => sub.remove();
+  }, [paneFocused]);
   // Physical keyboard: arrows and paging scroll the chat (the list is inverted: a larger offset is older).
   const screenFocused = useIsFocused(); const zone = useZone();
   const keyScroll = useRef({ at: 0, to: 0, max: Infinity, page: 500 });
@@ -568,7 +616,7 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
   }, screenFocused && (!embedded || zone === 'chat'));
   useShortcuts({ escape: { when: 'always', run: ({ state }) => {
     if (embedded && getZone() === 'list') return false;
-    if (state !== 'idle') { Keyboard.dismiss(); setZone('chat'); } else goBack();
+    if (state !== 'idle') { Keyboard.dismiss(); setZone('chat'); } else if (!panelBack.current()) goBack();
   } } }, screenFocused);
   useShortcuts({ left: { when: 'empty', run: () => { Keyboard.dismiss(); goBack(); } } }, screenFocused && !embedded);
   const chat = <SwipeBack onBack={goBack} enabled={!promptsOpen && !embedded}><Screen edges={['top', 'bottom']}>
@@ -587,9 +635,9 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
           onScrollToIndexFailed={info => { list.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false }); setTimeout(() => list.current?.scrollToIndex({ index: info.index, viewPosition: 0.35, animated: true }), 120); }}
           keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled"
           contentContainerStyle={[{ paddingHorizontal: 14, paddingTop: 10, paddingBottom: hasMore ? 0 : 62 }, readable(wide)]}
-          ListHeaderComponent={<View style={{ gap: 12, marginBottom: 2 }}>{[...visibleOutbox].reverse().map(o => <Pressable key={o.id} accessibilityRole="button" accessibilityLabel={o.error ? `Couldn’t send: ${o.text}` : `Waiting to send: ${o.text}`} accessibilityHint="Tap for options" onPress={() => outboxMenu(o)} style={({ pressed }) => ({ marginTop: 12, marginLeft: 40, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 17, backgroundColor: colors.bubble, borderWidth: 1, borderStyle: 'dashed', borderColor: o.error ? colors.danger : colors.border, opacity: pressed ? 0.6 : 0.85 })}><View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginBottom: 2 }}><Ionicons name={o.error ? 'alert-circle-outline' : connected ? 'arrow-up-circle-outline' : 'time-outline'} size={12} color={o.error ? colors.danger : colors.muted} /><T style="caption2" color={o.error ? 'danger' : 'secondary'}>{o.error ? 'Couldn’t send · tap for options' : connected ? 'Sending…' : 'Waiting for connection'}</T></View><T style="footnote" numberOfLines={6}>{o.text}</T></Pressable>)}{pendingSends.map(s => <SendingBubble key={s.key} text={s.text} status={sendStatus(s, inboxState.get(s.key))} progress={s.progress} />)}{pending.filter(p => p.agentId === id).map(p => (planReviewOf(p) ? <PlanReview key={p.eventId} frame={p} /> : <PendingRequest key={p.eventId} frame={p} />))}{live ? <View style={{ marginTop: 12 }}><View style={{ marginBottom: 4 }}><T style="caption2" color="secondary">Assistant · working</T></View><MessageMarkdown text={live} /></View> : working && status === 'connected' ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4, marginTop: 12 }}><Dots size="sm" /><T style="footnote" color="secondary">Working…</T></View> : null}</View>}
+          ListHeaderComponent={<View style={{ gap: 12, marginBottom: 2 }}>{[...visibleOutbox].reverse().map(o => <Pressable key={o.id} accessibilityRole="button" accessibilityLabel={o.error ? `Couldn’t send: ${o.text}` : `Waiting to send: ${o.text}`} accessibilityHint="Tap for options" onPress={() => outboxMenu(o)} style={({ pressed }) => ({ marginTop: 12, marginLeft: 40, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 17, backgroundColor: colors.bubble, borderWidth: 1, borderStyle: 'dashed', borderColor: o.error ? colors.danger : colors.border, opacity: pressed ? 0.6 : 0.85 })}><View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginBottom: 2 }}><Ionicons name={o.error ? 'alert-circle-outline' : connected ? 'arrow-up-circle-outline' : 'time-outline'} size={12} color={o.error ? colors.danger : colors.muted} /><T style="caption2" color={o.error ? 'danger' : 'secondary'}>{o.error ? 'Couldn’t send · tap for options' : connected ? 'Sending…' : 'Waiting for connection'}</T></View><T style="footnote" numberOfLines={6}>{o.text}</T></Pressable>)}{pendingSends.map(s => <SendingBubble key={s.key} text={s.text} status={sendStatus(s, inboxState.get(s.key))} progress={s.progress} />)}{pending.filter(p => p.agentId === id).map(p => (planReviewOf(p) ? <PlanReview key={p.eventId} frame={p} /> : <PendingRequest key={p.eventId} frame={p} />))}{hasLive ? <LiveReply text={liveText} /> : working && status === 'connected' ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4, marginTop: 12 }}><Dots size="sm" /><T style="footnote" color="secondary">Working…</T></View> : null}</View>}
           ListFooterComponent={hasMore ? <View style={{ alignItems: 'center', paddingTop: 66, paddingBottom: 8 }}>{olderBusy ? <View accessibilityLabel="Loading earlier messages" style={{ height: 34, justifyContent: 'center' }}><Dots size="sm" /></View> : <Pressable accessibilityRole="button" accessibilityLabel="Load earlier messages" onPress={() => void older()} hitSlop={8} style={({ pressed }) => ({ height: 34, paddingHorizontal: 14, borderRadius: 17, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: pressed ? colors.state : colors.panel, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border })}><Ionicons name="arrow-up" size={13} color={colors.muted} /><T style="caption1" color="secondary">Load earlier messages</T></Pressable>}</View> : null}
-          renderItem={({ item, index }) => { const above = data[index + 1]; const quiet = (k?: string) => k === 'tool' || k === 'context' || k === 'system'; const gap = !above ? 0 : quiet(item.kind) && quiet(above.kind) ? 2 : 12; return <View style={{ marginTop: gap }}><ChatRow row={item} highlighted={highlight === item.id} onUserAction={client && status === 'connected' ? messageMenu : undefined} onReplyAction={replyMenu} /></View>; }} /></GestureDetector></MessageLinkContext.Provider></MessageDirContext.Provider></StepDetailContext.Provider></ChatScrollContext.Provider></Animated.View>}
+          renderItem={({ item, index }) => { const above = data[index + 1]; const quiet = (k?: string) => k === 'tool' || k === 'context' || k === 'system'; const gap = !above ? 0 : quiet(item.kind) && quiet(above.kind) ? 2 : 12; return <View style={{ marginTop: gap }}><ChatRow row={item} highlighted={highlight === item.id} onUserAction={client && status === 'connected' ? onUserAction : undefined} onReplyAction={onReplyAction} /></View>; }} /></GestureDetector></MessageLinkContext.Provider></MessageDirContext.Provider></StepDetailContext.Provider></ChatScrollContext.Provider></Animated.View>}
         </View></GestureDetector>
         <ScrollEdge height={56} />
         {jumpVisible ? <View pointerEvents="box-none" style={{ position: 'absolute', bottom: 10, left: 0, right: 0, alignItems: 'center' }}><Pressable accessibilityRole="button" accessibilityLabel="Scroll to latest message" onPress={toLatest} hitSlop={4}><Glass radius={18} interactive style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="arrow-down" size={18} color={colors.text} /></Glass></Pressable></View> : null}
@@ -609,9 +657,9 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
           <Header title={session ? (isSubagent ? sub.label : sessionTitle(session)) : 'Session'} subtitle={isSubagent ? `Subagent${readOnly ? ' · one-shot' : ''}${subtitle ? ` · ${subtitle}` : ''}` : subtitle || undefined} back={!embedded}>
             {isSubagent && session?.parentSessionId ? <IconButton icon="git-branch-outline" size={18} label="Open parent session" onPress={() => pane ? pane.select(session.parentSessionId!) : router.push({ pathname: '/thread/[id]', params: { id: session.parentSessionId!, harness: harnessUrl } })} /> : null}
             {outline.length ? <IconButton icon="list-outline" size={18} label="Prompts" onPress={() => setPromptsOpen(true)} /> : null}
-            <IconButton icon="folder-open-outline" size={18} label="Files" onPress={() => router.push({ pathname: '/files', params: { sessionId: id, root: session?.cwd } })} />
-            <IconButton icon="terminal-outline" size={18} label="Terminal" onPress={() => router.push({ pathname: '/terminal', params: { sessionId: id } })} />
-            <IconButton icon={detailsBeside && detailsOpen ? 'close' : 'ellipsis-horizontal'} size={18} label={detailsBeside && detailsOpen ? 'Hide session details' : 'Session details'} onPress={() => detailsBeside ? setDetailsOpen(o => !o) : router.push({ pathname: '/thread/details', params: { id } })} />
+            <IconButton icon="folder-open-outline" size={18} label="Files" onPress={() => detailsBeside ? setSide(p => p?.kind === 'files' ? null : { kind: 'files', key: Date.now() }) : router.push({ pathname: '/files', params: { sessionId: id, root: session?.cwd } })} />
+            <IconButton icon="terminal-outline" size={18} label="Terminal" onPress={() => detailsBeside ? setSide(p => p?.kind === 'terminal' ? null : { kind: 'terminal' }) : router.push({ pathname: '/terminal', params: { sessionId: id } })} />
+            <IconButton icon={detailsBeside && detailsOpen ? 'close' : 'ellipsis-horizontal'} size={18} label={detailsBeside && detailsOpen ? 'Hide session details' : 'Session details'} onPress={() => detailsBeside ? setSide(p => p?.kind === 'details' ? null : { kind: 'details' }) : router.push({ pathname: '/thread/details', params: { id } })} />
           </Header>
         </GlassTargetProvider>
       </View>
@@ -619,11 +667,19 @@ export function ChatPane({ id, harness }: { id: string; harness?: string }) {
     <SelectTextSheet text={selectText} onClose={() => setSelectText(null)} />
     <PromptIndex sessionId={id} outline={outline} visible={promptsOpen} onClose={() => setPromptsOpen(false)} onJump={e => void jumpTo(e)} />
   </Screen></SwipeBack>;
-  if (!(detailsBeside && detailsOpen)) return chat;
+  // One tree with or without a panel, so opening one doesn't remount the chat.
+  if (!detailsBeside) return chat;
+  const close = () => setSide(null);
   return <View style={{ flex: 1, flexDirection: 'row', backgroundColor: colors.bg }}>
     <View style={{ flex: 1 }}>{chat}</View>
-    <View style={{ width: DETAILS_WIDTH, borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: colors.border }}>
-      <DetailsPane id={id} panel onClose={() => setDetailsOpen(false)} />
-    </View>
+    {side ? <View style={{ width: side.kind === 'details' ? DETAILS_WIDTH : toolPanelWidth(winW), borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: colors.border }}>
+      {side.kind === 'details' ? <DetailsPane id={id} panel onClose={close} />
+        : side.kind === 'terminal' ? <TerminalPane sessionId={id} panel onClose={close} />
+        : <>
+          {/* The folder stays loaded behind an open file, so Back returns to the same place. */}
+          <View style={{ flex: 1, display: side.file ? 'none' : 'flex' }}><FilesPane key={side.key} sessionId={id} root={session?.cwd} dir={side.dir} focus={side.focus} backRef={filesBack} panel onClose={close} onOpenFile={(path, size) => setSide({ ...side, file: { path, size: size === undefined ? undefined : String(size) } })} /></View>
+          {side.file ? <FilePane key={side.file.path} sessionId={id} path={side.file.path} size={side.file.size} panel onClose={() => setSide({ ...side, file: undefined })} /> : null}
+        </>}
+    </View> : null}
   </View>;
 }
