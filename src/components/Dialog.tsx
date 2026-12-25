@@ -59,6 +59,8 @@ function DialogView({ spec, onDone }: { spec: DialogSpec; onDone: (r: DialogResu
   const [text, setText] = useState(spec.input?.initial ?? '');
   const [anim] = useState(() => new Animated.Value(0));
   const closing = useRef(false);
+  // Focused once the popup's window is up: autoFocus runs before that, so Android kept the keyboard closed.
+  const field = useRef<TextInput>(null);
 
   useEffect(() => {
     let reduce = false;
@@ -90,7 +92,7 @@ function DialogView({ spec, onDone }: { spec: DialogSpec; onDone: (r: DialogResu
     </Pressable>;
   };
 
-  return <Modal visible transparent statusBarTranslucent navigationBarTranslucent animationType="none" onRequestClose={() => finish(cancel ?? buttons[0])}>
+  return <Modal onShow={() => { setTimeout(() => field.current?.focus(), 60); }} visible transparent statusBarTranslucent navigationBarTranslucent animationType="none" onRequestClose={() => finish(cancel ?? buttons[0])}>
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
       <Animated.View style={{ flex: 1, backgroundColor: '#00000080', opacity: anim, alignItems: 'center', justifyContent: 'center', padding: 28 }}>
         <Pressable accessibilityLabel="Dismiss" style={StyleSheet.absoluteFill} onPress={cancel ? () => finish(cancel) : undefined} />
@@ -100,8 +102,8 @@ function DialogView({ spec, onDone }: { spec: DialogSpec; onDone: (r: DialogResu
             <T style="headline" align="center" styleOverride={{ fontSize: 16 }}>{spec.title}</T>
             {spec.message ? <T style="footnote" color="secondary" align="center" selectable>{spec.message}</T> : null}
           </View>
-          {spec.input?.multiline ? <TextInput autoFocus multiline scrollEnabled textAlignVertical="top" value={text} onChangeText={setText} placeholder={spec.input.placeholder} placeholderTextColor={colors.tertiary} style={[type.subhead, { fontSize: 14, lineHeight: 20, minHeight: 104, maxHeight: Math.round(height * 0.5), borderRadius: 12, paddingHorizontal: 14, paddingTop: 10, paddingBottom: 10, color: colors.text, backgroundColor: colors.fill, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]} />
-            : spec.input ? <TextInput autoFocus value={text} onChangeText={setText} secureTextEntry={spec.input.secure} selectTextOnFocus placeholder={spec.input.placeholder} placeholderTextColor={colors.tertiary} returnKeyType="done" onSubmitEditing={() => { const p = buttons.find(b => b.style === 'primary'); if (p && !blocked(p)) finish(p); }} style={[type.subhead, { fontSize: 14, height: 42, borderRadius: 12, paddingHorizontal: 14, color: colors.text, backgroundColor: colors.fill, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]} /> : null}
+          {spec.input?.multiline ? <TextInput ref={field} multiline scrollEnabled textAlignVertical="top" value={text} onChangeText={setText} placeholder={spec.input.placeholder} placeholderTextColor={colors.tertiary} style={[type.subhead, { fontSize: 14, lineHeight: 20, minHeight: 104, maxHeight: Math.round(height * 0.5), borderRadius: 12, paddingHorizontal: 14, paddingTop: 10, paddingBottom: 10, color: colors.text, backgroundColor: colors.fill, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]} />
+            : spec.input ? <TextInput ref={field} value={text} onChangeText={setText} secureTextEntry={spec.input.secure} selectTextOnFocus={!!spec.input.initial} placeholder={spec.input.placeholder} placeholderTextColor={colors.tertiary} returnKeyType="done" onSubmitEditing={() => { const p = buttons.find(b => b.style === 'primary'); if (p && !blocked(p)) finish(p); }} style={[type.subhead, { fontSize: 14, height: 42, borderRadius: 12, paddingHorizontal: 14, color: colors.text, backgroundColor: colors.fill, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]} /> : null}
           <View style={{ flexDirection: stacked ? 'column' : 'row', gap: 8 }}>{(stacked ? [...buttons.filter(b => b.style !== 'cancel'), ...buttons.filter(b => b.style === 'cancel')] : buttons).map(btn)}</View>
         </Animated.View>
       </Animated.View>

@@ -79,6 +79,19 @@ export const COPY_IN = [
   'printf "%s\\n" "${dest##*/}"',
 ].join('; ');
 
+/** POSIX sh: $1 folder, $2 name, $3 "directory" or "file" (empty). Exit 3 = name taken, 5 = folder not writable. */
+export const CREATE_ENTRY = [
+  '[ -d "$1" ] && [ -w "$1" ] || exit 5',
+  'if [ -e "$1/$2" ] || [ -L "$1/$2" ]; then exit 3; fi',
+  'if [ "$3" = directory ]; then mkdir -- "$1/$2" 2>&1 || exit 6; else ( set -C; : > "$1/$2" ) 2>&1 || exit 6; fi',
+].join('; ');
+/** Why a new file or folder can't have this name, or undefined when it can. */
+export function entryNameProblem(name: string) {
+  if (!name.trim() || name === '.' || name === '..' || /[/\0\r\n]/.test(name)) return 'Use a single name without slashes.';
+  if (new TextEncoder().encode(name).length > 255) return 'That name is too long.';
+  return undefined;
+}
+
 export class ShellBrowser {
   private id = `dsh-picker-${randomUUID().slice(0, 8)}`;
   private out = '';
@@ -147,6 +160,15 @@ export class ShellBrowser {
     const r = await this.run(tag => `printf '%s_B\\n' ${tag}; sh -c 'mkdir -- "$1" 2>&1' sh ${shq(target)}; printf '%s_E:%s\\n' ${tag} $?`);
     if (r.code !== 0) throw new Error(r.body.trim() || `Couldn’t create ${name}.`);
     return target;
+  }
+
+  /** Create an empty file or a folder. Never touches something that already exists. */
+  async create(folder: string, name: string, type: 'file' | 'directory') {
+    const problem = entryNameProblem(name); if (problem) throw new Error(problem);
+    const r = await this.run(tag => `printf '%s_B\\n' ${tag}; sh -c ${shq(CREATE_ENTRY)} sh ${shq(folder)} ${shq(name)} ${type}; printf '%s_E:%s\\n' ${tag} $?`);
+    if (r.code === 3) throw new Error(`“${name}” already exists in this folder.`);
+    if (r.code === 5) throw new Error(`Can’t write to ${folder} (missing or no permission).`);
+    if (r.code !== 0) throw new Error(r.body.trim().split('\n').pop() || `Couldn’t create ${name}.`);
   }
 
   /**

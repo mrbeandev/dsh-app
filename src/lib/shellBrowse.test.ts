@@ -66,3 +66,22 @@ describe('copying an uploaded file into a workspace folder (real sh)', async () 
     expect(run(home, rel, join(dest, 'missing'), 'x').code).toBe(5);
   });
 });
+
+describe('creating files and folders (real sh)', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, readFileSync, statSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path'); const { tmpdir } = await import('node:os');
+  const { CREATE_ENTRY, entryNameProblem } = await import('./shellBrowse');
+  const run = (...a: string[]) => { try { execFileSync('sh', ['-c', CREATE_ENTRY, 'sh', ...a]); return 0; } catch (e: any) { return e.status as number; } };
+  it('creates exactly the given name, and never touches an existing one', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'create-')); const odd = `-it's "x" $(id).txt`;
+    expect([run(dir, 'src', 'directory'), run(dir, odd, 'file')]).toEqual([0, 0]);
+    expect(statSync(join(dir, 'src')).isDirectory()).toBe(true); expect(readFileSync(join(dir, odd), 'utf8')).toBe('');
+    writeFileSync(join(dir, 'keep.md'), 'mine');
+    expect([run(dir, 'keep.md', 'file'), run(dir, 'src', 'directory'), run(join(dir, 'nope'), 'a', 'file')]).toEqual([3, 3, 5]);
+    expect(readFileSync(join(dir, 'keep.md'), 'utf8')).toBe('mine');
+  });
+  it('refuses paths and empty names', () => {
+    expect(['a/b', '..', ' ', 'x'.repeat(300)].map(n => !!entryNameProblem(n))).toEqual([true, true, true, true]); expect(entryNameProblem('.env')).toBeUndefined();
+  });
+});

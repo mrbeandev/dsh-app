@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import { fetch as expoFetch } from 'expo/fetch';
 import { randomUUID } from 'expo-crypto';
+import { cookieFor } from '../../modules/dsh-installer';
 import { Connection, endpoint, Frame, normalizeConnection, rpcEnvelope } from './protocol';
 import { attachBinary, parseMultipart } from './multipart';
 import { uploadTimeoutMs } from './requestTimeout';
@@ -81,13 +82,18 @@ export class HarnessClient {
     return exchange;
   }
   /**
-   * Native file transfers (uploads/downloads) don't share Android's cookie store with fetch, so they need
-   * the cookie itself. If connect-time capture missed it (slow tunnel fallback hides Set-Cookie), or a
-   * transfer was refused (`force`), mint a fresh one from the saved token.
+   * Native uploads don't use Android's shared cookie store like fetch does, so they need the login cookie
+   * itself. Read it from that store first: the Harness only sends a cookie when it logs someone in, and once
+   * it restarts (new token) our saved token can't log in again, while the stored cookie keeps working. Only
+   * without one, or after a refused transfer (`force`), exchange the saved token.
    */
   async ensureTransferAuth(force = false) {
     if (Platform.OS === 'web' || (this.cookie && !force)) return;
-    await this.exchangeToken(20000);
+    const url = endpoint(this.connection.url, '/');
+    const refused = force ? this.cookie : '';
+    let stored = await cookieFor(url);
+    if (!stored || stored === refused) { await this.exchangeToken(20000); stored = await cookieFor(url); }
+    if (stored) this.cookie = stored;
     diagnostic('auth.transfer-cookie', { status: this.cookie ? 'ok' : 'missing' });
   }
   /** session/list request started by authenticate(); consumed once by the first refresh. */

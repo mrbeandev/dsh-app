@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./diagnostics', () => ({ diagnostic: vi.fn() }));
 vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
+vi.mock('../../modules/dsh-installer', () => ({ cookieFor: (...a: unknown[]) => (globalThis as any).cookieFor?.(...a) ?? Promise.resolve(null) }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'rpc-1' }));
 vi.mock('expo/fetch', () => ({ fetch: (...a: unknown[]) => (globalThis as any).fetch(...a) }));
 const { HarnessClient } = await import('./harness');
@@ -70,5 +71,25 @@ describe('host not trusted by the Harness (HTTP 403)', () => {
     expect(err.code).toBe('forbidden');
     expect(err.message).toContain('dsh.example.com');
     expect(err.message).toContain('--trusted-host dsh.example.com');
+  });
+});
+
+describe('login for native uploads', () => {
+  const setup = (jar: (string | null)[], setCookie?: string) => {
+    const calls: string[] = [];
+    (globalThis as any).cookieFor = async () => (jar.length > 1 ? jar.shift() : jar[0]) ?? null;
+    (globalThis as any).fetch = async (url: string) => { calls.push(url); return { ok: false, status: 303, headers: new Headers(setCookie ? { 'set-cookie': setCookie } : {}) }; };
+    return { calls, client: new HarnessClient({ url: 'http://h.test', token: 'old' } as any) };
+  };
+  it('uses the login Android already has, even when the saved token is out of date', async () => {
+    const { calls, client } = setup(['dsh-auth=valid']);
+    await client.ensureTransferAuth();
+    expect(client.transferHeaders).toEqual({ Cookie: 'dsh-auth=valid' }); expect(calls).toEqual([]);
+  });
+  it('logs in with the token when nothing is stored, or the stored login was refused', async () => {
+    const a = setup([null, null], 'dsh-auth=new; Path=/'); await a.client.ensureTransferAuth();
+    expect(a.client.transferHeaders).toEqual({ Cookie: 'dsh-auth=new' }); expect(a.calls).toHaveLength(1);
+    const b = setup(['dsh-auth=stale', 'dsh-auth=stale', 'dsh-auth=fresh']); await b.client.ensureTransferAuth(); await b.client.ensureTransferAuth(true);
+    expect(b.client.transferHeaders).toEqual({ Cookie: 'dsh-auth=fresh' }); expect(b.calls).toHaveLength(1);
   });
 });

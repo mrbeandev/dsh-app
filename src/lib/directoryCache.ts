@@ -20,13 +20,14 @@ export function sameMetadata(a: CachedFileEntry, b: CachedFileEntry) {
 /** Bounded async scan; never stat directories (the official file stat API only supports files).
  * Publish changed rows immediately. Stop scheduling work when the user navigates away.
  */
-export async function refreshFileMetadata(entries: CachedFileEntry[], stat: (entry: CachedFileEntry) => Promise<FileStat>, changed: (entry: CachedFileEntry) => void, active: () => boolean) {
+export async function refreshFileMetadata(entries: CachedFileEntry[], stat: (entry: CachedFileEntry) => Promise<FileStat>, changed: (entry: CachedFileEntry) => void, active: () => boolean, settled?: (name: string) => void) {
   const files = entries.filter(e => e.type === 'file'); let index = 0;
   const worker = async () => {
     while (active() && index < files.length) {
       const entry = files[index++];
       try { const next = applyFileStat(entry, await stat(entry)); if (active() && !sameMetadata(entry, next)) changed(next); }
       catch { /* retain cached size/time for unreadable files or transient network failures */ }
+      settled?.(entry.name);
     }
   };
   await Promise.all(Array.from({ length: Math.min(4, files.length) }, worker));

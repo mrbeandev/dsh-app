@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.webkit.CookieManager
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -21,6 +22,8 @@ import java.security.MessageDigest
  *  - copyFile(from, to): stream a file (file:// or content://) into another, e.g. a Downloads-folder
  *    (SAF) file. Streams are held for the whole copy; expo-file-system's content-URI handles drop their
  *    ParcelFileDescriptor, which the GC can close mid-copy ("Bad file descriptor" on large files).
+ *  - cookieFor(url): the Cookie header Android's shared cookie store (used by fetch) would send to a URL.
+ *    Native file transfers don't use that store, so they need the login passed explicitly.
  */
 class DshInstallerModule : Module() {
   private val context get() = appContext.reactContext ?: throw CodedException("ERR_NO_CONTEXT", "App context is not available.", null)
@@ -40,6 +43,8 @@ class DshInstallerModule : Module() {
       intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       context.startActivity(intent)
     }
+
+    AsyncFunction("cookieFor") { url: String -> CookieManager.getInstance().getCookie(url) }
 
     AsyncFunction("copyFile") { from: String, to: String ->
       val input: InputStream = if (from.startsWith("file://")) File(Uri.parse(from).path!!).inputStream()

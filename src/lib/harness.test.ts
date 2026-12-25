@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HarnessClient } from './harness';
 vi.mock('./diagnostics', () => ({ diagnostic: vi.fn() }));
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
+vi.mock('../../modules/dsh-installer', () => ({ cookieFor: (...a: unknown[]) => (globalThis as any).cookieFor?.(...a) ?? Promise.resolve(null) }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'rpc-1' }));
 vi.mock('expo/fetch', () => ({ fetch: (...a: unknown[]) => (globalThis as any).fetch(...a) }));
 const fetchMock = vi.fn();
