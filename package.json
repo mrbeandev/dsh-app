@@ -1,6 +1,6 @@
 {
   "name": "dsh-app",
-  "version": "13.2.1",
+  "version": "13.3.0",
   "main": "expo-router/entry",
   "dependencies": {
     "@expo/metro-runtime": "~57.0.16",

@@ -12,6 +12,8 @@ import type { HarnessClient } from './harness';
  * and colours can't be mistaken for results. Folder names are hex-encoded by the shell (od), so
  * spaces, quotes, newlines or non-UTF-8 bytes in names can't break parsing.
  */
+/** The shell answered: this folder can't be opened. (Other errors mean the shell itself didn't respond.) */
+export class FolderUnavailable extends Error {}
 export type ShellListing = { path: string; home: string; entries: { name: string; path: string; hidden: boolean }[] };
 
 /** POSIX single-quote a string: 'it'\''s'. */
@@ -150,7 +152,7 @@ export class ShellBrowser {
   async list(path?: string): Promise<ShellListing> {
     const target = path || this.home;
     const r = await this.run(tag => listScript(target, tag));
-    if (r.code === 3) throw new Error(`Can’t open ${target} (missing or no permission).`);
+    if (r.code === 3) throw new FolderUnavailable(`Can’t open ${target} (missing or no permission).`);
     return parseListing(r.body, this.home);
   }
 
